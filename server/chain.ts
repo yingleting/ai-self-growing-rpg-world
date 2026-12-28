@@ -120,10 +120,12 @@ export async function planChains(
   );
   refreshStepPlaces(worldId);
   syncReservedPlaces(worldId);
+  bindVisitReceivers();
 }
 
 export function offerChainQuests(worldId: string, region: { id: string; x: number; y: number }): void {
   bindReserved(worldId, region);
+  bindVisitReceivers();
   const hold = get<{ main_hold: number; guide_quest: string }>(
     "SELECT main_hold, guide_quest FROM worlds WHERE id = ?",
     worldId,
@@ -305,6 +307,53 @@ function offerNext(chainId: string, worldId: string, region: { id: string; x: nu
   plantQuest(step, giver, chain, worldId);
 }
 
+export function bindVisitReceivers(): void {
+  const visits = all<QuestRow>(
+    "SELECT * FROM quests WHERE template = 'visit' AND status IN ('offered', 'active') AND (turnin_id IS NULL OR turnin_id = '')",
+  );
+  for (const quest of visits) {
+    const step = quest.chain_id
+      ? get<{ reserved_npc: string; at_x: number; at_y: number; world_id: string }>(
+          "SELECT reserved_npc, at_x, at_y, world_id FROM chain_steps WHERE chain_id = ? AND step = ?",
+          quest.chain_id,
+          quest.chain_step ?? 0,
+        )
+      : undefined;
+    const dest = get<{ id: string; world_id: string; x: number; y: number; generated: number }>(
+      "SELECT id, world_id, x, y, generated FROM regions WHERE id = ?",
+      quest.target_ref,
+    );
+    let turnin = step?.reserved_npc || "";
+    if (!turnin && dest) {
+      turnin =
+        get<{ reserved_npc: string }>(
+          "SELECT reserved_npc FROM threads WHERE world_id = ? AND at_x = ? AND at_y = ? AND reserved_npc != '' AND template = 'visit' LIMIT 1",
+          dest.world_id,
+          dest.x,
+          dest.y,
+        )?.reserved_npc ?? "";
+    }
+    if (!turnin && dest?.generated) {
+      turnin =
+        get<{ id: string }>(
+          "SELECT id FROM npcs WHERE region_id = ? ORDER BY shop ASC, rowid LIMIT 1",
+          dest.id,
+        )?.id ?? "";
+    }
+    if (!turnin) continue;
+    run("UPDATE quests SET turnin_id = ? WHERE id = ?", turnin, quest.id);
+    if (dest?.generated) {
+      const name =
+        get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", turnin)?.name ||
+        get<{ target_name: string }>("SELECT target_name FROM threads WHERE reserved_npc = ? LIMIT 1", turnin)?.target_name ||
+        "";
+      if (name) placeReserved(dest.world_id, dest.x, dest.y, turnin, name);
+    }
+    const fresh = get<QuestRow>("SELECT * FROM quests WHERE id = ?", quest.id);
+    if (fresh) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(fresh), quest.id);
+  }
+}
+
 function resolveGiver(
   step: StepRow,
   worldId: string,
@@ -316,6 +365,23 @@ function resolveGiver(
     if (!npc) return undefined;
     const here = get<{ id: string }>("SELECT id FROM regions WHERE id = ? AND x = ? AND y = ?", npc.region_id, region.x, region.y);
     return here ? { id: npc.id, name: npc.name } : undefined;
+  }
+  if (step.step > 1) {
+    const prev = get<{ template: string; reserved_npc: string }>(
+      "SELECT template, reserved_npc FROM chain_steps WHERE chain_id = ? AND step = ?",
+      step.chain_id,
+      step.step - 1,
+    );
+    if (prev?.template === "visit" && prev.reserved_npc) {
+      const npc = get<{ id: string; name: string; region_id: string }>(
+        "SELECT id, name, region_id FROM npcs WHERE id = ?",
+        prev.reserved_npc,
+      );
+      if (npc) {
+        const here = get<{ id: string }>("SELECT id FROM regions WHERE id = ? AND x = ? AND y = ?", npc.region_id, region.x, region.y);
+        if (here) return { id: npc.id, name: npc.name };
+      }
+    }
   }
   if (chain.kind === "cross" && step.step > 1 && chain.dest_world && chain.dest_world === worldId) {
     return pickNpc(region);
@@ -351,7 +417,7 @@ function plantQuest(
     template: step.template,
     giver: giver.name,
     place: target.name,
-    person: step.target_name,
+    person: step.template === "visit" ? reservedName(step.reserved_npc) : step.target_name,
     item: step.template === "deliver" ? step.target_name : "",
     player: hero,
     reward: draftReward(gold, reward),
@@ -378,6 +444,9 @@ function plantQuest(
     chain.edge,
     step.note.includes("key") ? 1 : 0,
   );
+  if (step.template === "visit" && step.reserved_npc) {
+    run("UPDATE quests SET turnin_id = ? WHERE id = ?", step.reserved_npc, id);
+  }
   const stored = get<QuestRow>("SELECT * FROM quests WHERE id = ?", id);
   if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
   run("UPDATE chain_steps SET offered = 1, giver_id = ? WHERE id = ?", giver.id, step.id);
@@ -561,7 +630,9 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
         : regionIdAt(worldId, thread.at_x, thread.at_y);
     const gold = 8;
     const reward = rewardFood(worldId);
-    const place = thread.template === "talk" || thread.template === "deliver" ? regionNameAt(worldId, thread.at_x, thread.at_y) : thread.target_name;
+    const place = thread.template === "talk" || thread.template === "deliver" || thread.template === "visit"
+      ? regionNameAt(worldId, thread.at_x, thread.at_y)
+      : thread.target_name;
     const say = draftSay({
       template: thread.template,
       giver: giver.name,
@@ -579,13 +650,16 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
       giver.id,
       thread.template,
       targetRef,
-      thread.target_name,
+      thread.template === "visit" ? place : thread.target_name,
       gold,
       reward,
       (note.line || thread.target_name).slice(0, 40),
       say,
       "",
     );
+    if (thread.template === "visit" && thread.reserved_npc) {
+      run("UPDATE quests SET turnin_id = ? WHERE id = ?", thread.reserved_npc, id);
+    }
     const stored = get<QuestRow>("SELECT * FROM quests WHERE id = ?", id);
     if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
     run("UPDATE threads SET used = 1 WHERE id = ?", thread.id);
@@ -654,25 +728,32 @@ function buildMainSteps(
   const bossAt = bossSlots(length, mid.length);
   let personAt = 0;
   let spotAt = 0;
+  let follow: Cell | null = null;
   for (let index = 1; index <= length; index += 1) {
-    const giver = index === 1 ? start : spots[(index - 2) % spots.length] ?? start;
+    const giver = index === 1 ? start : follow ?? spots[(index - 2) % spots.length] ?? start;
     if (index === length) {
       steps.push(bossStep(giver, last, "final"));
+      follow = null;
       continue;
     }
     if (index === length - 1) {
-      steps.push(fillStep("visit", giver, last ?? start, people[personAt++], item, "key"));
+      const step = fillStep("visit", giver, last ?? start, people[personAt++], item, "key");
+      steps.push(step);
+      follow = { x: step.atX, y: step.atY, biome: "" };
       continue;
     }
     const midIndex = bossAt.indexOf(index);
     if (midIndex >= 0 && mid[midIndex]) {
       steps.push(bossStep(giver, mid[midIndex], "mid"));
+      follow = null;
       continue;
     }
     const kind = FILL[spotAt % FILL.length] ?? "visit";
     spotAt += 1;
     const at = spots[spotAt % spots.length] ?? start;
-    steps.push(fillStep(kind, giver, at, people[personAt++], item, ""));
+    const step = fillStep(kind, giver, at, people[personAt++], item, "");
+    steps.push(step);
+    follow = step.template === "visit" ? { x: step.atX, y: step.atY, biome: "" } : null;
   }
   return steps;
 }
@@ -687,15 +768,19 @@ function buildSideSteps(
   item: { id: string; name: string } | undefined,
 ): StepDraft[] {
   const steps: StepDraft[] = [];
+  let follow: Cell | null = null;
   for (let index = 1; index <= length; index += 1) {
-    const giver = spots[(index + salt) % spots.length] ?? start;
+    const giver = follow ?? spots[(index + salt) % spots.length] ?? start;
     if (index === length) {
       steps.push(bossStep(giver, home, "side"));
+      follow = null;
       continue;
     }
     const kind = FILL[(index + salt) % FILL.length] ?? "visit";
     const at = spots[(index + salt + 1) % spots.length] ?? home;
-    steps.push(fillStep(kind, giver, at, people[(index + salt) % Math.max(1, people.length)], item, "side"));
+    const step = fillStep(kind, giver, at, people[(index + salt) % Math.max(1, people.length)], item, "side");
+    steps.push(step);
+    follow = step.template === "visit" ? { x: step.atX, y: step.atY, biome: "" } : null;
   }
   return steps;
 }
@@ -767,7 +852,7 @@ function fillStep(
   item: { id: string; name: string } | undefined,
   tag: string,
 ): StepDraft {
-  if ((kind === "talk" || kind === "deliver") && !person) kind = "visit";
+  if ((kind === "talk" || kind === "deliver" || kind === "visit") && !person) kind = "visit";
   if (kind === "deliver" && !item) kind = "visit";
   return {
     template: kind,
@@ -775,11 +860,20 @@ function fillStep(
     giverY: giver.y,
     atX: at.x,
     atY: at.y,
-    reserved: kind === "talk" || kind === "deliver" ? person?.id ?? "" : "",
+    reserved: kind === "talk" || kind === "deliver" || kind === "visit" ? person?.id ?? "" : "",
     targetName: kind === "talk" ? person?.name ?? "" : kind === "deliver" ? item?.name ?? "" : regionName(at),
     targetRef: kind === "deliver" ? item?.id ?? "" : "",
     note: tag,
   };
+}
+
+function reservedName(id: string): string {
+  if (!id) return "";
+  return (
+    get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", id)?.name ||
+    get<{ target_name: string }>("SELECT target_name FROM threads WHERE reserved_npc = ? AND target_name != '' LIMIT 1", id)?.target_name ||
+    ""
+  );
 }
 
 function regionName(cell: { x: number; y: number; name?: string }): string {

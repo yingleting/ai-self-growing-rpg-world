@@ -224,7 +224,8 @@ CREATE TABLE IF NOT EXISTS quests (
   chain_kind text NOT NULL DEFAULT '',
   world_id text NOT NULL DEFAULT '',
   edge text NOT NULL DEFAULT '',
-  gives_key integer NOT NULL DEFAULT 0
+  gives_key integer NOT NULL DEFAULT 0,
+  turnin_id text NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS deeds (

@@ -189,7 +189,7 @@ async function openingLines(
     `${guide.name}：${hero ? `${hero}，` : ""}你是${identity}。`,
     `${guide.name}：我是你的${relation}。`,
     `${guide.name}：近来${truths[0] || "路上不太平"}。`,
-    `${guide.name}：${hook}你要是愿意，先去办这一件，回来找我。`,
+    `${guide.name}：${hook}你要是愿意，先去办这一件。`,
   ];
   const data = await completeJsonSoft(
     "用这个人的口气写四句见面的话，顺序固定：先说对方是谁，再说你们的关系，再说近来发生的一件已经成立的事，最后才递出眼前要办的第一步。可以叫对方的称呼。不要替对方答应，不要发东西，不要新编人名地名，不要一上来就叫人去打倒最难对付的。只返回 JSON：{\"lines\":[\"\",\"\",\"\",\"\"]}。",
@@ -1462,6 +1462,9 @@ function canTurn(quest: Quest, focus: string | null): boolean {
   if (quest.template === "deliver") {
     const [itemId, receiver] = quest.target_ref.split("|");
     return focus === receiver && Boolean(itemId) && hasItem(itemId);
+  }
+  if (quest.template === "visit") {
+    return Boolean(quest.turnin_id) && focus === quest.turnin_id && quest.count_have >= quest.count_need;
   }
   return focus === quest.giver_id && quest.count_have >= quest.count_need;
 }

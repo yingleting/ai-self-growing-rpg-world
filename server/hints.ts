@@ -27,7 +27,7 @@ const FIRST_MAP = new Set(["*", "-", '"', "~", "+", "p", "$"]);
 
 export function glyphTable(): Array<[string, string]> {
   return [
-    ["*", "你"],
+    ["*", "你。小地图和舆图上都是这个"],
     ["-", "城里的路"],
     ['"', "村里的路"],
     ["~", "野地"],
@@ -66,7 +66,7 @@ export function currentHint(who: Player, map: Cell[][], combat: boolean): Hint |
   if (map.some((row) => row.some((cell) => cell.kind === "quest"))) {
     ordered.push({
       id: "quest",
-      text: "任务色的字表示这里有事。任务页先写要你做什么和进度，底下是对方原话。",
+      text: "任务色的字表示这里有事。任务页一条一个框。已完成的默认藏着。探访要到当地找人交差。",
     });
   }
   if (combat) {
@@ -113,6 +113,7 @@ function visibleGlyphs(map: Cell[][]): Set<string> {
 function mapIntro(visible: Set<string>): string {
   const bits: string[] = [];
   if (visible.has("*")) bits.push("* 是你");
+  bits.push("舆图上 * 也是你");
   if (visible.has("-")) bits.push("- 是城里的路");
   if (visible.has('"')) bits.push('" 是村里的路');
   if (visible.has("~")) bits.push("~ 是野地");

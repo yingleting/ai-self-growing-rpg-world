@@ -22,6 +22,7 @@ export type QuestRow = {
   world_id?: string;
   edge?: string;
   gives_key?: number;
+  turnin_id?: string;
 };
 
 export function questSay(quest: QuestRow): string {
@@ -33,6 +34,9 @@ export function questReady(quest: QuestRow, focus: string | null): boolean {
   if (quest.template === "deliver") {
     const [itemId, receiver] = quest.target_ref.split("|");
     return focus === receiver && Boolean(itemId) && hasItem(itemId);
+  }
+  if (quest.template === "visit") {
+    return Boolean(quest.turnin_id) && focus === quest.turnin_id && quest.count_have >= quest.count_need;
   }
   return focus === quest.giver_id && quest.count_have >= quest.count_need;
 }
@@ -59,9 +63,10 @@ export function liveBrief(quest: QuestRow): string {
   const reward = rewardText(quest);
   if (quest.template === "visit") {
     const place = quest.target_name || regionName(quest.target_ref) || "那里";
+    const host = personName(quest.turnin_id) || "那里的人";
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? `已到，回来找${giver || "托付的人"}。` : "未到。";
-    return `到${place}走一趟。${progress}${reward}`;
+    const progress = done ? `已到，去找${host}说一声。` : "未到。";
+    return `到${place}找${host}。${progress}${reward}`;
   }
   if (quest.template === "kill") {
     const place = quest.target_name || regionName(quest.target_ref) || "那里";
@@ -150,7 +155,7 @@ export function draftSay(input: {
 }): string {
   const you = input.player ? `${input.player}，` : "";
   const pay = input.reward ? `事成之后${input.reward}。` : "事成之后我不会亏待你。";
-  if (input.template === "visit") return `${you}${input.place}那边我想知道现在怎么样。你去走一趟，回来告诉我。${pay}`;
+  if (input.template === "visit") return `${you}去${input.place}找${input.person || "那里的人"}，看看那边现在怎么样。${pay}`;
   if (input.template === "kill") return `${you}${input.place}有挡路的，我过不去。你去打倒，回来找我。${pay}`;
   if (input.template === "talk") return `${you}有句话要带到${input.place ? input.place + "的" : ""}${input.person}那里。带到了再回来。${pay}`;
   if (input.template === "deliver") return `${you}把${input.item}送到${input.person}手上。送到了再回来。${pay}`;
@@ -185,6 +190,15 @@ function isFinalBossRegion(regionId: string): boolean {
 function npcName(id: string | null | undefined): string {
   if (!id) return "";
   return get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", id)?.name ?? "";
+}
+
+function personName(id: string | null | undefined): string {
+  if (!id) return "";
+  return (
+    npcName(id) ||
+    get<{ target_name: string }>("SELECT target_name FROM threads WHERE reserved_npc = ? AND target_name != '' LIMIT 1", id)?.target_name ||
+    ""
+  );
 }
 
 function itemName(id: string | null | undefined): string {

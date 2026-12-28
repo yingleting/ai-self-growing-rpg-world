@@ -15,7 +15,7 @@ import {
   type Biome,
 } from "./mapgen.ts";
 import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
-import { assignBossRoles, bindDestSteps, bossCountFor, planChains } from "./chain.ts";
+import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, planChains } from "./chain.ts";
 import { BOSS_STATS, effectCost, effectHint, isEffect, LARGE_KIND, NORMAL_KINDS, offlineEffects, type Effect } from "./moves.ts";
 import { fixedRated, packFrom, ratePack, type Rated } from "./tools/balance.ts";
 import { journal, nid, player, quotePrice, shelfFloor, text, worldScaled, type Player } from "./util.ts";
@@ -257,6 +257,7 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
       layDown(world, region, tiles, spots, people, props, [...regular, ...bosses]);
       bindDestSteps(worldId, region);
       await forceReserved(world, region, tiles);
+      bindVisitReceivers();
       if (region.boss_role === "final") await placeFinalLock(world, region, tiles);
       if (region.biome === "town") run("DELETE FROM monsters WHERE region_id = ? AND boss = 0", region.id);
       await ensureRest(world, region, tiles);
@@ -537,7 +538,7 @@ async function writeThreads(worldId: string, cells: Cell[], parentNote: string, 
   const visitName = regionName(worldId, visit.x, visit.y);
   const killName = regionName(worldId, kill.x, kill.y);
   const planned = [
-    { template: "visit", line: `去看看${visitName}`, x: visit.x, y: visit.y, item: "", target: "", name: visitName, personName: "", personHint: "" },
+    { template: "visit", line: `去看看${visitName}`, x: visit.x, y: visit.y, item: "", target: nid(), name: "", personName: "", personHint: `${visitName}里等你去看的人` },
     { template: "kill", line: `清一清${killName}`, x: kill.x, y: kill.y, item: "", target: "", name: killName, personName: "", personHint: "" },
     { template: "talk", line: "把一句话带到", x: talk.x, y: talk.y, item: "", target: nid(), name: "", personName: "", personHint: `${regionName(worldId, talk.x, talk.y)}里等这句话的人` },
     {
@@ -577,11 +578,11 @@ async function writeThreads(worldId: string, cells: Cell[], parentNote: string, 
   );
   waiters.forEach((row, index) => {
     row.personName = personNames[index] || "";
-    if (row.template === "talk") row.name = row.personName;
+    if (row.template === "talk" || row.template === "visit") row.name = row.personName;
   });
   for (const row of planned) {
     if (row.template === "deliver" && !row.name) continue;
-    if ((row.template === "talk") && !row.personName) continue;
+    if ((row.template === "talk" || row.template === "visit") && !row.personName) continue;
     run(
       `INSERT INTO threads (id, world_id, template, note, reserved_npc, target_ref, target_name, at_x, at_y, used)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,

@@ -6,7 +6,7 @@ import { effectiveMaxMp, hasItem, player, priceOf, recentLog, worldScaled, wornS
 import { defaultPalette, paletteFromJson, type Palette } from "./palette.ts";
 import { currentPlayNote } from "./note.ts";
 import { liveBrief, nextHint, questCanTurn, questReady, questSay, questStatusLabel, spineBrief, type QuestRow } from "./quest.ts";
-import { rimState } from "./chain.ts";
+import { bindVisitReceivers, rimState } from "./chain.ts";
 import { currentHint, glyphTable, type Hint } from "./hints.ts";
 import { takeArrive } from "./note.ts";
 import { llmReady } from "./llm.ts";
@@ -35,7 +35,7 @@ export type View = {
   bag: Array<{ id: string; name: string; kind: string; qty: number; worn: boolean; slot: string; durability: number; affixName: string }>;
   worn: { hand: string; body: string; wear: string };
   canWear: boolean;
-  quests: Array<{ id: string; line: string; status: string; brief: string; say: string; spine: boolean }>;
+  quests: Array<{ id: string; line: string; status: string; brief: string; say: string; spine: boolean; hereWorld: boolean; done: boolean }>;
   goal: string;
   next: string;
   hint: Hint | null;
@@ -57,6 +57,7 @@ export function buildView(): View {
   if (databaseError()) return { ...empty, screen: "error", error: databaseError() };
   const who = player();
   if (!who?.world_id) return empty;
+  bindVisitReceivers();
   const region = get<{ id: string; name: string; x: number; y: number; biome: string; tiles: string; mask: string; local_w: number; local_h: number }>(
     "SELECT id, name, x, y, biome, tiles, mask, local_w, local_h FROM regions WHERE world_id = ? AND x = ? AND y = ?",
     who.world_id,
@@ -116,6 +117,8 @@ export function buildView(): View {
         brief: liveBrief(quest) || quest.brief || quest.phrase || quest.target_name,
         say: questSay(quest),
         spine: quest.chain_kind === "main" || (quest.template === "boss" && !quest.chain_id),
+        hereWorld: !quest.world_id || quest.world_id === who.world_id,
+        done: quest.status === "done",
         line: `${questStatusLabel(quest)} ${liveBrief(quest) || quest.phrase || quest.target_name}`,
       })),
     goal: spineBrief(who.world_id, quests),
@@ -302,9 +305,9 @@ function drawAtlas(worldId: string, rx: number, ry: number, quests: Quest[]): Vi
     worldId,
   ).map((cell) => {
     const quest = atlasQuest(cell.id, quests);
-    const ch = cell.biome === "town" ? "0" : cell.biome === "village" ? '"' : "~";
-    const place = cell.name || "还没去过的地方";
     const here = cell.x === rx && cell.y === ry;
+    const ch = here ? "*" : cell.biome === "town" ? "0" : cell.biome === "village" ? '"' : "~";
+    const place = cell.name || "还没去过的地方";
     const sight = here && !cell.sighting ? "你正在这里。" : cell.sighting || "还没去过。";
     return {
       x: cell.x,
@@ -324,7 +327,10 @@ function drawAtlas(worldId: string, rx: number, ry: number, quests: Quest[]): Vi
 function atlasQuest(regionId: string, quests: Quest[]): boolean {
   return quests.some((quest) => {
     if (quest.status !== "offered" && quest.status !== "active") return false;
-    if (quest.template === "visit" || quest.template === "kill" || quest.template === "boss") return quest.target_ref === regionId;
+    if (quest.template === "visit") {
+      return quest.target_ref === regionId || npcRegion(quest.turnin_id ?? "") === regionId || npcRegion(quest.giver_id) === regionId;
+    }
+    if (quest.template === "kill" || quest.template === "boss") return quest.target_ref === regionId;
     if (quest.template === "talk") return npcRegion(quest.target_ref) === regionId || npcRegion(quest.giver_id) === regionId;
     if (quest.template === "deliver") {
       const receiver = quest.target_ref.split("|")[1] ?? "";

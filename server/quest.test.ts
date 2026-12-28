@@ -24,7 +24,7 @@ function sample(partial: Partial<QuestRow>): QuestRow {
 
 test("visit brief uses the place and progress, not the spoken line", () => {
   const brief = liveBrief(sample({}));
-  assert.match(brief, /到河口镇走一趟/);
+  assert.match(brief, /到河口镇找/);
   assert.match(brief, /未到/);
   assert.match(brief, /8钱/);
   assert.equal(questStatusLabel(sample({})), "未答应");

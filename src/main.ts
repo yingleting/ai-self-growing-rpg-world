@@ -23,7 +23,7 @@ type View = {
   bag: Array<{ id: string; name: string; kind: string; qty: number; worn: boolean; slot: string; durability: number; affixName: string }>;
   worn: { hand: string; body: string; wear: string };
   canWear: boolean;
-  quests: Array<{ id: string; line: string; status: string; brief: string; say: string; spine: boolean }>;
+  quests: Array<{ id: string; line: string; status: string; brief: string; say: string; spine: boolean; hereWorld: boolean; done: boolean }>;
   goal: string;
   next: string;
   hint: Hint | null;
@@ -48,6 +48,7 @@ let atlasLine = "";
 let mapLine = "";
 let note = "";
 let helpSay = "";
+let showDoneQuests = false;
 let models: string[] = [];
 let watching = 0;
 let watchToken = 0;
@@ -356,7 +357,7 @@ function panel(): string {
     const top = `${bar("N", rim.n, "─".repeat(Math.max(1, width + 2)))}`;
     const framed = grid.map((line) => `${bar("W", rim.w, "│")}${line}${bar("E", rim.e, "│")}`);
     const bottom = `${bar("S", rim.s, "─".repeat(Math.max(1, width + 2)))}`;
-    return `<div id="atlas">${top}<br>${framed.join("<br>")}<br>${bottom}</div><div id="atlas-line">${esc(atlasLine || "点一格，看名字和见闻。有事的格子是任务色。四边是世界边缘。")}</div>`;
+    return `<div id="atlas">${top}<br>${framed.join("<br>")}<br>${bottom}</div><div id="atlas-line">${esc(atlasLine || "点一格，看名字和见闻。* 是你。有事的格子是任务色。四边是世界边缘。")}</div>`;
   }
   if (tab === "行囊") {
     if (!view) return "";
@@ -376,19 +377,24 @@ function panel(): string {
     return worn + (rows.join("") || "<div>空的。</div>");
   }
   if (tab === "任务") {
-    const spine = view.quests.filter((quest) => quest.spine);
-    const rest = view.quests.filter((quest) => !quest.spine);
-    const goal = `<div class="row">主线：${esc(view.goal)}</div>${spine.map((quest) => questBlock(quest)).join("")}`;
-    const rows = rest.map((quest) => questBlock(quest)).join("");
-    return goal + (rows || "<div>还没有人拜托别的事。</div>");
+    const open = view.quests.filter((quest) => showDoneQuests || !quest.done);
+    const rank = (quest: View["quests"][number]) => {
+      if (quest.done) return 3;
+      if (quest.spine && quest.hereWorld) return 0;
+      if (quest.hereWorld) return 1;
+      return 2;
+    };
+    const rows = [...open].sort((a, b) => rank(a) - rank(b)).map((quest) => questBlock(quest)).join("");
+    const toggle = `<button type="button" id="quest-done">${showDoneQuests ? "藏起已完成" : "显示已完成"}</button>`;
+    return `<div class="row">主线：${esc(view.goal)}</div>${toggle}${rows || "<div>现在没有要办的事。</div>"}`;
   }
   if (tab === "帮助") {
     const ask = view.canAsk
       ? `<form id="ask"><input id="ask-line" autocomplete="off" placeholder="问怎么玩，或问已经知道的事"><button type="submit">问</button></form>${helpSay ? `<div class="row">${esc(helpSay)}</div>` : ""}`
       : `<div class="row">没接上模型时，这里只放说明。符号对照如下。</div>`;
     return `<div class="row">走路：W A S D。走上一个人就能说话。</div>
-      <div class="row">任务页先写要你做什么和进度，底下是对方原话。对话里点「答应」「交差」。</div>
-      <div class="row">主线是一步一步往外走的大事，最后才打倒这片地方最难对付的。可以不接。舆图四边是世界边缘，有事要往那边去时会变成任务色。</div>
+      <div class="row">任务页一条一个框。先写要你做什么和进度，底下是对方原话。已完成的默认藏着，要点「显示已完成」才看见。当前世界的主线排在最前。对话里点「答应」「交差」。探访和送东西在当地交给该找的人。</div>
+      <div class="row">主线是一步一步往外走的大事，最后才打倒这片地方最难对付的。可以不接。小地图和舆图上的 * 都是你。舆图四边是世界边缘，有事要往那边去时会变成任务色。</div>
       <div class="row">打架时把鼠标放在按钮上，能看到这一下做什么。</div>
       <div class="row">存档会自己记下。删档和换档见设置。</div>
       <button type="button" id="hints-again">再显示新手提示</button>
@@ -414,7 +420,9 @@ function panel(): string {
 }
 
 function questBlock(quest: View["quests"][number]): string {
-  return `<div class="row"><div>${esc(quest.status)}　${esc(quest.brief)}</div><div class="say">原话：${esc(quest.say)}</div></div>`;
+  const main = quest.spine && quest.hereWorld && !quest.done ? " main" : "";
+  const tag = quest.spine && quest.hereWorld ? "主线　" : "";
+  return `<div class="quest-card${main}"><div>${esc(tag)}${esc(quest.status)}　${esc(quest.brief)}</div><div class="say">原话：${esc(quest.say)}</div></div>`;
 }
 
 function settingsForm(): string {
@@ -505,6 +513,10 @@ function bindPanel(): void {
         render();
       });
     });
+  });
+  document.querySelector("#quest-done")?.addEventListener("click", () => {
+    showDoneQuests = !showDoneQuests;
+    render();
   });
   document.querySelector("#hints-again")?.addEventListener("click", () => {
     void post("/api/act", { action: "hints:reset" }).then((next) => {

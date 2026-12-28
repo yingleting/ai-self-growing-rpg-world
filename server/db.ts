@@ -90,6 +90,7 @@ export function initDatabase(): boolean {
     ensureColumn("quests", "world_id", "ALTER TABLE quests ADD COLUMN world_id text NOT NULL DEFAULT ''");
     ensureColumn("quests", "edge", "ALTER TABLE quests ADD COLUMN edge text NOT NULL DEFAULT ''");
     ensureColumn("quests", "gives_key", "ALTER TABLE quests ADD COLUMN gives_key integer NOT NULL DEFAULT 0");
+    ensureColumn("quests", "turnin_id", "ALTER TABLE quests ADD COLUMN turnin_id text NOT NULL DEFAULT ''");
     ensureColumn("player", "saved_step", "ALTER TABLE player ADD COLUMN saved_step integer NOT NULL DEFAULT 0");
     ensureColumn("monsters", "mp", "ALTER TABLE monsters ADD COLUMN mp integer NOT NULL DEFAULT 0");
     ensureColumn("monsters", "max_mp", "ALTER TABLE monsters ADD COLUMN max_mp integer NOT NULL DEFAULT 0");

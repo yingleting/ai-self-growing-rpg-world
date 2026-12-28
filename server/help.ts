@@ -23,7 +23,7 @@ export async function answerHelp(question: string): Promise<string> {
 
 function offlineHelp(q: string): string {
   if (/走路|怎么走| wasd/i.test(q)) return "走路用 W A S D。走上一个人就能说话。";
-  if (/任务/.test(q)) return "任务页先写要你做什么和进度，底下是对方原话。答应和交差在对话里点。";
+  if (/任务/.test(q)) return "任务页一条一个框。已完成的默认藏着。探访和送东西在当地交给该找的人。答应和交差在对话里点。";
   if (/打架|战斗|招式/.test(q)) return "打架时先选这一下做什么。把鼠标放在按钮上能看到说明。";
   if (/主线|大事/.test(q)) return "每个世界有一条主线，一步一步往外走，最后才打倒这片地方最难对付的。可以不接。";
   return "没接上模型，只能答走路、任务、打架和符号。符号全表在帮助和图例里。";

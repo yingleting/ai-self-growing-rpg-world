@@ -185,6 +185,21 @@ textarea {
   margin: 4px 0;
 }
 
+.quest-card {
+  border: 1px solid var(--ink);
+  padding: 8px;
+  margin: 8px 0;
+}
+
+.quest-card.main {
+  border: 2px solid var(--quest);
+  font-weight: bold;
+}
+
+.quest-card.main .say {
+  font-weight: normal;
+}
+
 .say,
 #map-line,
 #tip {

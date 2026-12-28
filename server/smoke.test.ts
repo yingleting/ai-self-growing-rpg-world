@@ -10,6 +10,7 @@ import { generateRegion } from "./worldgen.ts";
 import { llmReady } from "./llm.ts";
 import { player, quotePrice, shelfFloor } from "./util.ts";
 import { buildView } from "./view.ts";
+import { bindVisitReceivers } from "./chain.ts";
 
 test("shop prices follow the purse and stay above zero", () => {
   assert.equal(quotePrice(shelfFloor("weapon", 0, true), 0, true), 80);
@@ -165,12 +166,47 @@ test("an offline world can be entered and walked", async () => {
   assert.ok(firstMain?.brief);
   assert.equal(get<{ id: string }>("SELECT id FROM quests WHERE template = 'boss' AND chain_kind = 'main' AND chain_step = 1"), undefined);
   assert.equal(startView.quests.length, 1);
+  assert.equal(startView.quests[0]?.spine, true);
+  assert.equal(startView.quests[0]?.hereWorld, true);
+  assert.equal(startView.quests[0]?.done, false);
   assert.ok(startView.atlasRim);
+  assert.equal(startView.atlas.find((cell) => cell.here)?.ch, "*");
+  assert.equal(startView.atlas.filter((cell) => cell.ch === "*").length, 1);
   const deliver = get<{ target_ref: string }>(
     "SELECT target_ref FROM chain_steps WHERE world_id = ? AND template = 'deliver' LIMIT 1",
     who?.world_id,
   );
   assert.ok(deliver?.target_ref);
+  const visitStep = get<{ reserved_npc: string; at_x: number; at_y: number }>(
+    "SELECT reserved_npc, at_x, at_y FROM chain_steps WHERE world_id = ? AND template = 'visit' AND reserved_npc != '' LIMIT 1",
+    who?.world_id,
+  );
+  assert.ok(visitStep?.reserved_npc);
+  await generateRegion(who?.world_id ?? "", visitStep?.at_x ?? 0, visitStep?.at_y ?? 0);
+  bindVisitReceivers();
+  const dest = get<{ id: string }>(
+    "SELECT id FROM regions WHERE world_id = ? AND x = ? AND y = ?",
+    who?.world_id,
+    visitStep?.at_x,
+    visitStep?.at_y,
+  );
+  const host = get<{ id: string }>("SELECT id FROM npcs WHERE id = ?", visitStep?.reserved_npc);
+  assert.ok(dest?.id);
+  assert.ok(host?.id);
+  run(
+    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray, turnin_id)
+     VALUES ('visit-local', ?, 'visit', ?, '那里', 1, 1, 'active', 8, NULL, '去看看', '去看看', '', 0, ?)`,
+    firstMain?.giver_id,
+    dest?.id,
+    visitStep?.reserved_npc,
+  );
+  run("UPDATE player SET mode = 'talk', focus_id = ? WHERE id = 1", firstMain?.giver_id);
+  await act("turnin:visit-local");
+  assert.equal(get<{ status: string }>("SELECT status FROM quests WHERE id = 'visit-local'")?.status, "active");
+  run("UPDATE player SET mode = 'talk', focus_id = ? WHERE id = 1", visitStep?.reserved_npc);
+  await act("turnin:visit-local");
+  assert.equal(get<{ status: string }>("SELECT status FROM quests WHERE id = 'visit-local'")?.status, "done");
+  run("UPDATE player SET mode = 'explore', focus_id = NULL WHERE id = 1");
   const shopNpc = get<{ id: string; stock: string }>(
     `SELECT npcs.id AS id, npcs.stock AS stock
      FROM npcs JOIN regions ON regions.id = npcs.region_id
