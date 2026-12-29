@@ -1,0 +1,13 @@
+Double-click 启动my-ai-game.bat to start.
+
+The browser should open by itself. The first launch creates a save at data\game.sqlite and an empty config.json in this folder. You do not need to install anything else.
+
+Close the black window to quit. To wipe a save, close the window first, then delete data\game.sqlite. The next launch starts a new world.
+
+The game starts in English. You can switch to Chinese on the title page or in Settings. The interface, hints, and live quest briefs follow the language. Lines already written in the journal stay as they were. Names already in the save are shown by sound in the current language.
+
+Walk with W A S D. The first world starts in a village. Do the small village jobs first. The main line is handed over one step at a time. The other person speaks first. Accept and turn in during talk. Each quest is one card, and it starts with what they said. Help is in the tabs.
+
+You can play with the model blank. To make names and sightings follow your opening lines more closely, fill the URL, key, and model name on the first page or in Settings. They are written to config.json beside the game. If the key is wrong, the quota is gone, or the service cannot be reached, starting a game or walking into a new place stops and rolls back.
+
+If the browser does not open, use the address printed in the black window.
