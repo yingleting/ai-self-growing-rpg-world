@@ -336,6 +336,7 @@ function atlasQuest(regionId: string, quests: Quest[]): boolean {
       const receiver = quest.target_ref.split("|")[1] ?? "";
       return npcRegion(receiver) === regionId || npcRegion(quest.giver_id) === regionId;
     }
+    if (quest.template === "rest") return quest.target_ref === regionId || npcRegion(quest.giver_id) === regionId;
     return npcRegion(quest.giver_id) === regionId;
   });
 }
@@ -408,13 +409,13 @@ function actionsOf(who: Player, scaled: boolean, focus: string | null, talk: Vie
     for (const item of talk?.shop ?? []) actions.push({ id: `buy:${item.id}`, label: `买${item.name}（${item.price}）`, hint: "" });
     for (const quest of quests) {
       if (quest.status === "offered" && quest.giver_id === focus) {
-        actions.push({ id: `accept:${quest.id}`, label: "答应", hint: liveBrief(quest) });
+        actions.push({ id: `accept:${quest.id}`, label: "答应", hint: questSay(quest) });
       }
       if (quest.allow_betray && (quest.status === "offered" || quest.status === "active") && quest.giver_id === focus) {
         actions.push({ id: `betray:${quest.id}`, label: "翻脸", hint: "" });
       }
       if (quest.status === "active" && questReady(quest, focus)) {
-        actions.push({ id: `turnin:${quest.id}`, label: "交差", hint: liveBrief(quest) });
+        actions.push({ id: `turnin:${quest.id}`, label: "交差", hint: questSay(quest) });
       }
     }
     if (who.hp < who.max_hp && hasFood()) actions.push({ id: "food", label: "吃东西", hint: "吃一口食物，回复一些体力。" });

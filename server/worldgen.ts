@@ -15,7 +15,7 @@ import {
   type Biome,
 } from "./mapgen.ts";
 import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
-import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, planChains } from "./chain.ts";
+import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, firstWorldOf, planChains, startSpot } from "./chain.ts";
 import { BOSS_STATS, effectCost, effectHint, isEffect, LARGE_KIND, NORMAL_KINDS, offlineEffects, type Effect } from "./moves.ts";
 import { fixedRated, packFrom, ratePack, type Rated } from "./tools/balance.ts";
 import { journal, nid, player, quotePrice, shelfFloor, text, worldScaled, type Player } from "./util.ts";
@@ -112,6 +112,7 @@ export async function createWorld(pitch: string, parentNote = ""): Promise<strin
       const id = nid();
       const rng = mulberry32(hashSeed(id));
       const grid = layBiomes(brief.width, brief.height, rng);
+      if (!parentNote) ensureStartVillage(grid);
       const cells = flatten(grid);
       run(
         `INSERT INTO worlds (id, name, pitch, tone, truths, taboos, width, height, seed, ready, parent_note, scaled, palette_json, hero_name)
@@ -140,13 +141,16 @@ export async function createWorld(pitch: string, parentNote = ""): Promise<strin
         );
       }
       planBossHomes(id, cells);
-      assignBossRoles(id, cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0] ?? { x: 0, y: 0, biome: "town" });
+      assignBossRoles(id, startSpot(id) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0] ?? { x: 0, y: 0, biome: "town" });
       setAtlas(cells);
       return { worldId: id, cells };
     });
     worldId = laid.worldId;
     const { cells } = laid;
-    await step("在准备东西和数值", () => writeItems(worldId, brief, pitch));
+    await step("在准备东西和数值", async () => {
+      await writeItems(worldId, brief, pitch);
+      if (!parentNote) await writeTutorialItems(worldId, brief, pitch);
+    });
     await step("在准备稀有的东西", async () => {
       await mintRare(worldId, "shop");
     });
@@ -241,10 +245,12 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
     const spots = shuffle(sideSpots(tiles), rng);
     const raw = countsFor(region.biome, size * size);
     const cap = Math.max(1, Math.floor(spots.length * 0.45));
+    const start = startSpot(worldId);
+    const starter = Boolean(start && firstWorldOf(worldId) && start.x === x && start.y === y);
     const counts = {
-      npcs: Math.min(raw.npcs, cap),
+      npcs: Math.min(Math.max(raw.npcs, starter ? 4 : 0), Math.max(cap, starter ? 4 : 1)),
       props: Math.min(raw.props, cap),
-      monsters: region.biome === "town" ? 0 : Math.min(raw.monsters, cap),
+      monsters: region.biome === "town" ? 0 : Math.min(Math.max(raw.monsters, starter ? 1 : 0), Math.max(cap, starter ? 1 : 1)),
     };
     const people = await step("在给这一格安排人", () => writePeople(world, region, counts.npcs, near.map((row) => row.sighting)));
     const props = await step("在安排能用的东西", () => writeProps(world, region, counts.props));
@@ -280,10 +286,15 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
 }
 
 export async function placePlayer(worldId: string, who: Player | undefined): Promise<void> {
-  const town = get<{ id: string; x: number; y: number }>(
-    "SELECT id, x, y FROM regions WHERE world_id = ? AND biome = 'town' ORDER BY y, x LIMIT 1",
-    worldId,
-  );
+  const start = startSpot(worldId);
+  const town = start
+    ? get<{ id: string; x: number; y: number }>(
+        "SELECT id, x, y FROM regions WHERE world_id = ? AND x = ? AND y = ?",
+        worldId,
+        start.x,
+        start.y,
+      )
+    : undefined;
   if (!town) return;
   await generateRegion(worldId, town.x, town.y);
   const region = get<{ local_w: number; local_h: number }>(
@@ -517,22 +528,86 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
   if (last) run("UPDATE worlds SET final_key_id = ? WHERE id = ?", last.id, worldId);
 }
 
+async function writeTutorialItems(worldId: string, brief: Brief, pitch: string): Promise<void> {
+  const names = await nameBatch(briefContext(pitch, brief), [
+    { kind: "item", hint: "村里商人卖的便宜货" },
+    { kind: "item", hint: "普通武器" },
+    { kind: "item", hint: "普通防具" },
+    { kind: "item", hint: "普通佩戴物" },
+  ]);
+  const rows = [
+    { name: names[0], kind: "trade", note: "tutorial-buy", price: 24, power: 0, durability: 0 },
+    { name: names[1], kind: "weapon", note: "tutorial-kit", price: 0, power: 24, durability: 16 },
+    { name: names[2], kind: "armor", note: "tutorial-kit", price: 0, power: 4, durability: 16 },
+    { name: names[3], kind: "trinket", note: "tutorial-kit", price: 0, power: 0, durability: 16 },
+  ];
+  for (const row of rows) {
+    const name = (row.name || "").slice(0, 16);
+    if (!name) continue;
+    run(
+      "INSERT INTO items (id, world_id, name, kind, note, power, durability, price) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      nid(),
+      worldId,
+      name,
+      row.kind,
+      row.note,
+      row.power,
+      row.durability,
+      row.price,
+    );
+  }
+}
+
+function ensureStartVillage(grid: Biome[][]): void {
+  const towns: Array<[number, number]> = [];
+  for (let y = 0; y < grid.length; y += 1) {
+    for (let x = 0; x < (grid[y]?.length ?? 0); x += 1) {
+      if (grid[y]?.[x] === "town") towns.push([x, y]);
+    }
+  }
+  towns.sort((a, b) => a[1] - b[1] || a[0] - b[0]);
+  const town = towns[0];
+  if (!town) return;
+  const dirs: Array<[number, number]> = [[1, 0], [-1, 0], [0, 1], [0, -1]];
+  if (dirs.some(([dx, dy]) => grid[town[1] + dy]?.[town[0] + dx] === "village")) return;
+  for (const [dx, dy] of dirs) {
+    const x = town[0] + dx;
+    const y = town[1] + dy;
+    if (grid[y]?.[x] === "wild") {
+      grid[y][x] = "village";
+      return;
+    }
+  }
+  for (const [dx, dy] of dirs) {
+    const x = town[0] + dx;
+    const y = town[1] + dy;
+    if (grid[y]?.[x] && grid[y][x] !== "town") {
+      grid[y][x] = "village";
+      return;
+    }
+  }
+}
+
 async function writeThreads(worldId: string, cells: Cell[], parentNote: string, brief: Brief, pitch: string): Promise<void> {
   const towns = cells.filter((cell) => cell.biome === "town").sort(byCoord);
   const villages = cells.filter((cell) => cell.biome === "village").sort(byCoord);
   const wilds = cells.filter((cell) => cell.biome === "wild").sort(byCoord);
-  const giver = towns[0] ?? cells[0];
-  const visit = villages[0] ?? towns[1] ?? cells[1] ?? giver;
-  const kill = wilds[0] ?? villages[0] ?? giver;
-  const talk = towns[1] ?? villages[0] ?? giver;
-  const deliver = towns[2] ?? villages[1] ?? talk;
+  const start = startSpot(worldId);
+  const giver = (start ? cells.find((cell) => cell.x === start.x && cell.y === start.y) : undefined) ?? towns[0] ?? cells[0];
+  const near = cells
+    .filter((cell) => Math.abs(cell.x - giver.x) + Math.abs(cell.y - giver.y) <= 2)
+    .sort(byCoord);
+  const visit = near.find((cell) => cell.biome === "village") ?? near[0] ?? villages[0] ?? giver;
+  const kill = near.find((cell) => cell.biome !== "town") ?? wilds[0] ?? villages[0] ?? giver;
+  const talk = near.find((cell) => !(cell.x === visit.x && cell.y === visit.y)) ?? near[0] ?? towns[1] ?? giver;
+  const deliver = near.find((cell) => cell.x !== talk.x || cell.y !== talk.y) ?? talk;
   const homes = all<{ x: number; y: number; biome: Biome }>(
     "SELECT x, y, biome FROM regions WHERE world_id = ? AND boss_home = 1",
     worldId,
   );
   await nameSome(worldId, [giver, visit, kill, talk, deliver, ...homes], brief, pitch);
   const item = get<{ id: string; name: string }>(
-    "SELECT id, name FROM items WHERE world_id = ? AND kind = 'trade' LIMIT 1",
+    "SELECT id, name FROM items WHERE world_id = ? AND kind = 'trade' AND note != 'tutorial-buy' LIMIT 1",
     worldId,
   );
   const visitName = regionName(worldId, visit.x, visit.y);
@@ -595,6 +670,107 @@ async function writeThreads(worldId: string, cells: Cell[], parentNote: string, 
         giverY: giver.y,
         itemId: row.item,
         personName: row.personName,
+      }),
+      row.target,
+      row.item,
+      row.name,
+      row.x,
+      row.y,
+    );
+  }
+  await writeSettlementThreads(worldId, cells, brief, pitch);
+}
+
+async function writeSettlementThreads(
+  worldId: string,
+  cells: Cell[],
+  brief: Brief,
+  pitch: string,
+): Promise<void> {
+  const homes = cells.filter((cell) => cell.biome === "town" || cell.biome === "village").sort(byCoord);
+  const drafts: Array<{
+    template: string;
+    line: string;
+    giverX: number;
+    giverY: number;
+    x: number;
+    y: number;
+    item: string;
+    target: string;
+    name: string;
+    personName: string;
+    personHint: string;
+    after: number;
+  }> = [];
+  const trade = get<{ id: string; name: string }>(
+    "SELECT id, name FROM items WHERE world_id = ? AND kind = 'trade' AND note != 'tutorial-buy' LIMIT 1",
+    worldId,
+  );
+  for (const home of homes) {
+    const near = cells.filter((cell) => Math.abs(cell.x - home.x) + Math.abs(cell.y - home.y) <= 2);
+    const quota = home.biome === "town" ? 3 : 2;
+    for (let index = 0; index < quota; index += 1) {
+      const at = near[(index + home.x + home.y) % Math.max(1, near.length)] ?? home;
+      const kind = index % 2 === 0 ? "visit" : at.biome === "town" ? "talk" : "kill";
+      drafts.push({
+        template: kind,
+        line: kind === "kill" ? `清一清${regionName(worldId, at.x, at.y)}` : `去看看${regionName(worldId, at.x, at.y)}`,
+        giverX: home.x,
+        giverY: home.y,
+        x: at.x,
+        y: at.y,
+        item: "",
+        target: kind === "visit" || kind === "talk" ? nid() : "",
+        name: "",
+        personName: "",
+        personHint: kind === "kill" ? "" : `${regionName(worldId, at.x, at.y)}里要找的人`,
+        after: 0,
+      });
+    }
+    const extra = home.biome === "town" ? 3 : 2;
+    for (let index = 0; index < extra; index += 1) {
+      const at = near[index % Math.max(1, near.length)] ?? home;
+      drafts.push({
+        template: trade && index === 0 ? "deliver" : "visit",
+        line: (brief.truths[index % Math.max(1, brief.truths.length)] || "主线过后还有事").slice(0, 40),
+        giverX: home.x,
+        giverY: home.y,
+        x: at.x,
+        y: at.y,
+        item: trade?.id ?? "",
+        target: nid(),
+        name: trade?.name ?? "",
+        personName: "",
+        personHint: `${regionName(worldId, at.x, at.y)}里还记着这件事的人`,
+        after: 1,
+      });
+    }
+  }
+  const waiters = drafts.filter((row) => row.personHint);
+  const personNames = await nameBatch(
+    briefContext(pitch, brief),
+    waiters.map((row) => ({ kind: "person" as const, hint: row.personHint })),
+  );
+  waiters.forEach((row, index) => {
+    row.personName = personNames[index] || "";
+    if (row.template === "talk" || row.template === "visit" || row.template === "deliver") row.name = row.personName || row.name;
+  });
+  for (const row of drafts) {
+    if ((row.template === "talk" || row.template === "visit" || row.template === "deliver") && !row.personName) continue;
+    if (row.template === "deliver" && !row.item) row.template = "visit";
+    run(
+      `INSERT INTO threads (id, world_id, template, note, reserved_npc, target_ref, target_name, at_x, at_y, used)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
+      nid(),
+      worldId,
+      row.template,
+      JSON.stringify({
+        line: row.line.slice(0, 40),
+        giverX: row.giverX,
+        giverY: row.giverY,
+        itemId: row.item,
+        personName: row.personName,
+        after: row.after,
       }),
       row.target,
       row.item,
@@ -872,7 +1048,7 @@ function layDown(world: WorldRow, region: RegionRow, tiles: string[][], spots: A
     if (get<{ id: string }>("SELECT id FROM npcs WHERE id = ?", person.id)) continue;
     const spot = take();
     if (!spot) break;
-    const shelf = person.shop ? shopStock(world.id) : { stock: "[]", hold: 0 };
+    const shelf = person.shop ? shopStock(world.id, region) : { stock: "[]", hold: 0 };
     run(
       `INSERT INTO npcs (id, region_id, x, y, name, role, voice, cares, never, public_line, shop, stock, stock_hold, relations, sex, age, look)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -1090,7 +1266,9 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
 
 async function ensureRest(world: WorldRow, region: RegionRow, tiles: string[][]): Promise<void> {
   if (region.biome === "wild") return;
-  if (region.biome === "village" && hashSeed(region.id) % 2 === 1) return;
+  const start = startSpot(world.id);
+  const starter = Boolean(start && firstWorldOf(world.id) && start.x === region.x && start.y === region.y);
+  if (!starter && region.biome === "village" && hashSeed(region.id) % 2 === 1) return;
   const exists = get<{ id: string }>("SELECT id FROM props WHERE region_id = ? AND heals = 1 LIMIT 1", region.id);
   if (exists) return;
   const named = async () => {
@@ -1509,19 +1687,22 @@ function rewardItem(worldId: string, exceptId: string): string | null {
   return row?.id ?? null;
 }
 
-function shopStock(worldId: string): { stock: string; hold: number } {
+function shopStock(worldId: string, region?: { x: number; y: number }): { stock: string; hold: number } {
   const who = player();
   const scaled = worldScaled(worldId);
   const gold = who ? who.gold : scaled ? 20 : 6;
-  const items = all<{ id: string; name: string; kind: string; price: number }>(
-    `SELECT id, name, kind, price FROM items
+  const start = startSpot(worldId);
+  const starter = Boolean(region && start && firstWorldOf(worldId) && start.x === region.x && start.y === region.y);
+  const items = all<{ id: string; name: string; kind: string; price: number; note: string }>(
+    `SELECT id, name, kind, price, note FROM items
      WHERE world_id = ? AND kind IN ('weapon', 'armor', 'trinket', 'food', 'trade')
-       AND (note = '' OR note = 'rare-shop')
-     ORDER BY CASE WHEN price > 0 THEN 0 ELSE 1 END,
-       CASE kind WHEN 'weapon' THEN 0 WHEN 'armor' THEN 1 WHEN 'trinket' THEN 2 WHEN 'food' THEN 3 ELSE 4 END
-     LIMIT 6`,
+       AND (note = '' OR note = 'rare-shop' OR note = 'tutorial-buy')
+     ORDER BY CASE WHEN note = 'tutorial-buy' THEN 0 WHEN price > 0 THEN 1 ELSE 2 END,
+       CASE kind WHEN 'weapon' THEN 0 WHEN 'armor' THEN 1 WHEN 'trinket' THEN 2 WHEN 'food' THEN 3 ELSE 4 END`,
     worldId,
-  );
+  )
+    .filter((item) => starter || item.note !== "tutorial-buy")
+    .slice(0, 6);
   const priced = items.map((item) => ({
     id: item.id,
     name: item.name,

@@ -87,7 +87,14 @@ export function liveBrief(quest: QuestRow): string {
     const item = itemName(itemId) || quest.target_name || "那件东西";
     const receiver = npcName(receiverId) || "收东西的人";
     const held = itemId && hasItem(itemId) ? "东西在你身上。" : "东西还不在你身上。";
-    return `把${item}送到${receiver}手上。${held}${reward}`;
+    const buy = itemId && isTutorialBuy(itemId) ? `先向商人买${item}。` : "";
+    return `${buy}把${item}送到${receiver}手上。${held}${reward}`;
+  }
+  if (quest.template === "rest") {
+    const place = quest.target_name || regionName(quest.target_ref) || "这里";
+    const done = quest.count_have >= quest.count_need;
+    const progress = done ? `体力回来了，回来找${giver || "托付的人"}。` : "还没去补体力。";
+    return `在${place}用能回血的地方把体力补回来。${progress}${reward}`;
   }
   if (quest.template === "boss") {
     const place = quest.target_name || regionName(quest.target_ref) || "那里";
@@ -159,6 +166,7 @@ export function draftSay(input: {
   if (input.template === "kill") return `${you}${input.place}有挡路的，我过不去。你去打倒，回来找我。${pay}`;
   if (input.template === "talk") return `${you}有句话要带到${input.place ? input.place + "的" : ""}${input.person}那里。带到了再回来。${pay}`;
   if (input.template === "deliver") return `${you}把${input.item}送到${input.person}手上。送到了再回来。${pay}`;
+  if (input.template === "rest") return `${you}你先去${input.place}把体力补回来，再来找我。${pay}`;
   if (input.template === "boss") return `${you}${input.place}有个最难对付的。你去了结，回来找我。${pay}`;
   if (input.template === "cross") return `${you}有件事要到这片地方的${input.place || "边境外"}去办。你先走出去，再找那边的人。${pay}`;
   return `${you}有件事想拜托你。${pay}`;
@@ -204,6 +212,10 @@ function personName(id: string | null | undefined): string {
 function itemName(id: string | null | undefined): string {
   if (!id) return "";
   return get<{ name: string }>("SELECT name FROM items WHERE id = ?", id)?.name ?? "";
+}
+
+function isTutorialBuy(id: string): boolean {
+  return get<{ note: string }>("SELECT note FROM items WHERE id = ?", id)?.note === "tutorial-buy";
 }
 
 function regionName(id: string): string {

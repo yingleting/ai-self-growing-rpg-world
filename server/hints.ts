@@ -1,4 +1,6 @@
 import { get } from "./db.ts";
+import { startSpot } from "./chain.ts";
+import { CHARGE_GAIN, effectHint, isEffect } from "./moves.ts";
 import { json, type Player } from "./util.ts";
 
 type Cell = { ch: string; kind: string };
@@ -59,21 +61,29 @@ export function currentHint(who: Player, map: Cell[][], combat: boolean): Hint |
   const dismissed = new Set(json<string[]>(who.hints, []));
   const visible = visibleGlyphs(map);
   const ordered: Hint[] = [];
-  if (who.opened) {
-    ordered.push({ id: "walk", text: "走路用 W A S D。走上一个人就能说话。从那一格走出去就离开对话。" });
+  const step = tutorialStep(who.world_id);
+  const taken = tutorialTaken(who.world_id);
+  if (who.opened && taken >= 1) {
+    ordered.push({ id: "walk", text: "p 是人。走路用 W A S D。走上一个人就能说话。从那一格走出去就离开对话。" });
     ordered.push({ id: "map", text: mapIntro(visible) });
   }
   if (map.some((row) => row.some((cell) => cell.kind === "quest"))) {
     ordered.push({
       id: "quest",
-      text: "任务色的字表示这里有事。任务页一条一个框。已完成的默认藏着。探访要到当地找人交差。",
+      text: "任务色的字表示这里有事。任务页一条一个框，先写对方原话。已完成的默认藏着。探访要到当地找人交差。",
     });
   }
-  if (combat) {
-    ordered.push({ id: "fight", text: "打架时先选这一下做什么。把鼠标放在招式上，能看到这一下做什么。" });
+  if (combat || taken === 2 || step === 2) {
+    ordered.push({ id: "fight", text: fightHint(who) });
   }
-  if (leftStart(who)) {
-    ordered.push({ id: "cross", text: "走出这一格的边，会进旁边那一格。已经铺过的会写走进哪里；还没铺的会先铺这一格。" });
+  if (taken === 3 || step === 3) {
+    ordered.push({ id: "rest", text: restHint(who) });
+  }
+  if (taken === 4 || step === 4) {
+    ordered.push({ id: "shop", text: "$ 是商人。对话里点「买某某」就能买。买到指定的东西再交给该收的人。" });
+  }
+  if (leftStart(who) || taken >= 6 || step >= 6) {
+    ordered.push({ id: "cross", text: "走出这一格的边，会进旁边那一格。舆图能看整片大地图，* 是你。已经铺过的会写走进哪里；还没铺的会先铺这一格。" });
   }
   for (const ch of visible) {
     if (FIRST_MAP.has(ch)) continue;
@@ -96,12 +106,63 @@ function firstWorld(worldId: string | null): boolean {
 }
 
 function leftStart(who: Player): boolean {
-  const town = get<{ x: number; y: number }>(
-    "SELECT x, y FROM regions WHERE world_id = ? AND biome = 'town' ORDER BY y, x LIMIT 1",
-    who.world_id,
+  const start = startSpot(who.world_id ?? "");
+  if (!start) return false;
+  return who.rx !== start.x || who.ry !== start.y;
+}
+
+function tutorialStep(worldId: string | null): number {
+  if (!worldId) return 0;
+  const current = get<{ chain_step: number; status: string }>(
+    "SELECT chain_step, status FROM quests WHERE world_id = ? AND chain_kind = 'main' AND status IN ('offered', 'active') ORDER BY chain_step LIMIT 1",
+    worldId,
   );
-  if (!town) return false;
-  return who.rx !== town.x || who.ry !== town.y;
+  if (current) return current.chain_step;
+  return get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM quests WHERE world_id = ? AND chain_kind = 'main' AND status = 'done'",
+    worldId,
+  )?.n ?? 0;
+}
+
+function tutorialTaken(worldId: string | null): number {
+  if (!worldId) return 0;
+  const active = get<{ chain_step: number }>(
+    "SELECT chain_step FROM quests WHERE world_id = ? AND chain_kind = 'main' AND status = 'active' ORDER BY chain_step LIMIT 1",
+    worldId,
+  );
+  if (active) return active.chain_step;
+  return get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM quests WHERE world_id = ? AND chain_kind = 'main' AND status = 'done'",
+    worldId,
+  )?.n ?? 0;
+}
+
+function fightHint(who: Player): string {
+  const bits = ["w 是会挡路的怪物。普通攻击不耗蓝。"];
+  if (who.skill_a_name) bits.push(`${who.skill_a_name}：${skillLine(who.skill_a_effect, who.skill_a_cost)}`);
+  if (who.skill_b_name) bits.push(`${who.skill_b_name}：${skillLine(who.skill_b_effect, who.skill_b_cost)}`);
+  if (who.charge_name) bits.push(`${who.charge_name}：${effectHint("charge")}，补 ${CHARGE_GAIN} 点蓝。`);
+  bits.push("把鼠标放在招式上，也能看到这一下做什么。");
+  return bits.join("");
+}
+
+function skillLine(effect: string, cost: number): string {
+  if (!isEffect(effect)) return "这一招。";
+  return `${effectHint(effect)}，耗蓝 ${cost}。`;
+}
+
+function restHint(who: Player): string {
+  const spring = get<{ name: string }>(
+    `SELECT props.name AS name FROM props
+     JOIN regions ON regions.id = props.region_id
+     WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ? AND props.heals = 1
+     LIMIT 1`,
+    who.world_id,
+    who.rx,
+    who.ry,
+  );
+  const named = spring?.name ? `这个世界回血的是${spring.name}，地图上是 %。` : "% 里能回血的那一个。";
+  return `${named}走上去就能把体力补满。补完再回去交差。`;
 }
 
 function visibleGlyphs(map: Cell[][]): Set<string> {

@@ -53,6 +53,12 @@ test("draft speech can call the player but the brief uses 你-facing instruction
   assert.doesNotMatch(brief, /阿潮/);
 });
 
+test("rest brief asks to recover in place", () => {
+  const brief = liveBrief(sample({ template: "rest", target_name: "河口村" }));
+  assert.match(brief, /在河口村用能回血的地方/);
+  assert.match(brief, /还没去补体力/);
+});
+
 test("cross brief only names the direction", () => {
   const brief = liveBrief(sample({ template: "cross", target_name: "北边", reward_gold: 8 }));
   assert.match(brief, /到当前世界的北边走出去/);

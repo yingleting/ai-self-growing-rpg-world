@@ -184,7 +184,7 @@ async function openingLines(
     "SELECT * FROM quests WHERE chain_kind = 'main' AND chain_step = 1 AND world_id = ? LIMIT 1",
     worldId,
   );
-  const hook = first ? liveBrief(first) : "先在这里站稳，再往外走。";
+  const hook = first ? questSay(first) : "先在这里站稳，再往外走。";
   const fallback = [
     `${guide.name}：${hero ? `${hero}，` : ""}你是${identity}。`,
     `${guide.name}：我是你的${relation}。`,
@@ -279,6 +279,7 @@ export async function move(dir: string): Promise<void> {
     journal(await greeting(npc, stepped.world_id), stepped.steps);
     const seen = seenLine(npc);
     if (seen) journal(seen, stepped.steps);
+    speakOffered(npc.id, stepped.steps);
     return;
   }
   const prop = propAt(region.id, nx, ny);
@@ -481,6 +482,7 @@ async function touchProp(prop: Prop, who: Player): Promise<boolean> {
   } else if (prop.heals) {
     run("UPDATE player SET hp = max_hp WHERE id = 1");
     journal(prop.name ? `${prop.name}让你的体力回来了。` : "体力回来了。", who.steps);
+    progressRest(here()?.id ?? "");
     await mark("look");
     return true;
   } else if (prop.is_loot && !prop.loot_taken && prop.loot_item_id) {
@@ -1104,6 +1106,8 @@ async function acceptQuest(id: string): Promise<void> {
   reviveQuestTargets();
   const next = get<Quest>("SELECT * FROM quests WHERE id = ?", id);
   const brief = next ? liveBrief(next) : "你答应了。";
+  const spoken = next ? questSay(next) : "";
+  if (spoken) journal(spoken, who.steps);
   journal(brief, who.steps);
   event(here()?.id, `你答应了。${brief}`);
   progressVisit(here()?.id ?? "");
@@ -1123,7 +1127,8 @@ async function turnIn(id: string): Promise<void> {
     }
   }
   run("UPDATE quests SET status = 'done', count_have = count_need WHERE id = ?", id);
-  run("UPDATE player SET gold = gold + ? WHERE id = 1", quest.reward_gold);
+  const pay = turnInGold(quest, who);
+  run("UPDATE player SET gold = gold + ? WHERE id = 1", pay);
   let rewardId = quest.reward_item;
   if (quest.template === "boss" && who.world_id && !rewardId) {
     rewardId = (await mintRare(who.world_id, "quest")) || null;
@@ -1131,11 +1136,10 @@ async function turnIn(id: string): Promise<void> {
   }
   const reward = rewardId ? get<{ name: string }>("SELECT name FROM items WHERE id = ?", rewardId) : undefined;
   if (rewardId && reward?.name) giveItem(rewardId);
+  const kit = grantTutorialKit(quest, who.world_id);
   noteDeed("quest_done", quest.id, who);
-  journal(
-    reward?.name ? `事情办完了，你拿到${quest.reward_gold}钱，还有${reward.name}。` : `事情办完了，你拿到${quest.reward_gold}钱。`,
-    who.steps,
-  );
+  const extra = kit.length ? `，还有${kit.join("、")}` : reward?.name ? `，还有${reward.name}` : "";
+  journal(`事情办完了，你拿到${pay}钱${extra}。`, who.steps);
   const npc = who.focus_id ? get<Npc>("SELECT * FROM npcs WHERE id = ?", who.focus_id) : undefined;
   const said = npc ? await doneLine(npc, quest, who.world_id) : "事情办完了。";
   if (npc) journal(`${npc.name}：${said}`, who.steps);
@@ -1444,6 +1448,48 @@ function progressVisit(regionId: string): void {
     const fresh = get<Quest>("SELECT * FROM quests WHERE id = ?", quest.id) ?? quest;
     journal(liveBrief(fresh), player()?.steps ?? 0);
   }
+}
+
+function speakOffered(npcId: string, steps: number): void {
+  const quests = all<Quest>("SELECT * FROM quests WHERE status = 'offered' AND giver_id = ?", npcId);
+  for (const quest of quests) {
+    const spoken = questSay(quest);
+    if (spoken) journal(spoken, steps);
+  }
+}
+
+function progressRest(regionId: string): void {
+  if (!regionId) return;
+  const quests = all<Quest>("SELECT * FROM quests WHERE status = 'active' AND template = 'rest' AND target_ref = ?", regionId);
+  for (const quest of quests) {
+    if (quest.count_have >= quest.count_need) continue;
+    bumpQuest(quest);
+  }
+}
+
+function turnInGold(quest: Quest, who: Player): number {
+  if (quest.template !== "rest" || !quest.phrase.includes("tutorial-pay")) return quest.reward_gold;
+  const item = get<{ id: string; kind: string; price: number }>(
+    "SELECT id, kind, price FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1",
+    who.world_id,
+  );
+  if (!item) return quest.reward_gold;
+  const price = quotePrice(shelfFloor(item.kind, item.price, worldScaled(who.world_id)), who.gold, worldScaled(who.world_id));
+  return Math.max(0, price - who.gold);
+}
+
+function grantTutorialKit(quest: Quest, worldId: string | null): string[] {
+  if (!worldId || !quest.phrase.includes("tutorial-kit")) return [];
+  const rows = all<{ id: string; name: string }>(
+    "SELECT id, name FROM items WHERE world_id = ? AND note = 'tutorial-kit' ORDER BY CASE kind WHEN 'weapon' THEN 0 WHEN 'armor' THEN 1 ELSE 2 END",
+    worldId,
+  );
+  const names: string[] = [];
+  for (const row of rows) {
+    giveItem(row.id);
+    if (row.name) names.push(row.name);
+  }
+  return names;
 }
 
 function progressTalk(npcId: string): void {

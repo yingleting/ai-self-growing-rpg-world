@@ -198,9 +198,16 @@ function paintGeneration(progress: Progress): void {
       <div id="map">${pavingLine || "在铺这一格"}</div>
       <div id="log">${lines.map((line) => `<div>${esc(line)}</div>`).join("")}<div>${esc(modelLine)}</div></div>
     </div>`;
+    stickLog();
     return;
   }
   app.innerHTML = `<div id="column"><h1>my-ai-game</h1>${grid.length ? `<div id="atlas">${grid.join("<br>")}</div>` : ""}<div id="log">${lines.map((line) => `<div>${esc(line)}</div>`).join("")}<div>${esc(modelLine)}</div></div></div>`;
+  stickLog();
+}
+
+function stickLog(): void {
+  const log = document.querySelector("#log");
+  if (log) log.scrollTop = log.scrollHeight;
 }
 
 function applyPalette(palette: Partial<Palette> | null | undefined): void {
@@ -276,8 +283,7 @@ function render(): void {
     <div id="actions">${view.actions.map((action) => `<button type="button" data-act="${esc(action.id)}" title="${esc(action.hint || "")}">${esc(action.label)}</button>`).join("")}</div>
     ${view.talk ? `<form id="say"><input id="line" autocomplete="off" placeholder="对${esc(view.talk.name)}说"><button type="submit">说</button></form>${memories(view.talk)}` : ""}
   </div>`;
-  const log = document.querySelector("#log");
-  if (log) log.scrollTop = log.scrollHeight;
+  stickLog();
   document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => {
     button.addEventListener("click", () => {
       const name = button.dataset.tab ?? "地图";
@@ -393,8 +399,8 @@ function panel(): string {
       ? `<form id="ask"><input id="ask-line" autocomplete="off" placeholder="问怎么玩，或问已经知道的事"><button type="submit">问</button></form>${helpSay ? `<div class="row">${esc(helpSay)}</div>` : ""}`
       : `<div class="row">没接上模型时，这里只放说明。符号对照如下。</div>`;
     return `<div class="row">走路：W A S D。走上一个人就能说话。</div>
-      <div class="row">任务页一条一个框。先写要你做什么和进度，底下是对方原话。已完成的默认藏着，要点「显示已完成」才看见。当前世界的主线排在最前。对话里点「答应」「交差」。探访和送东西在当地交给该找的人。</div>
-      <div class="row">主线是一步一步往外走的大事，最后才打倒这片地方最难对付的。可以不接。小地图和舆图上的 * 都是你。舆图四边是世界边缘，有事要往那边去时会变成任务色。</div>
+      <div class="row">任务页一条一个框。先写对方原话，底下是要你做什么和进度。已完成的默认藏着，要点「显示已完成」才看见。当前世界的主线排在最前。对话里点「答应」「交差」。探访和送东西在当地交给该找的人。</div>
+      <div class="row">第一片世界从村子里起步，先办村里的几件小事。主线是一步一步往外走的大事，最后才打倒这片地方最难对付的。可以不接。小地图和舆图上的 * 都是你。舆图四边是世界边缘，有事要往那边去时会变成任务色。</div>
       <div class="row">打架时把鼠标放在按钮上，能看到这一下做什么。</div>
       <div class="row">存档会自己记下。删档和换档见设置。</div>
       <button type="button" id="hints-again">再显示新手提示</button>
@@ -422,7 +428,7 @@ function panel(): string {
 function questBlock(quest: View["quests"][number]): string {
   const main = quest.spine && quest.hereWorld && !quest.done ? " main" : "";
   const tag = quest.spine && quest.hereWorld ? "主线　" : "";
-  return `<div class="quest-card${main}"><div>${esc(tag)}${esc(quest.status)}　${esc(quest.brief)}</div><div class="say">原话：${esc(quest.say)}</div></div>`;
+  return `<div class="quest-card${main}"><div class="say">${esc(tag)}${esc(quest.status)}　原话：${esc(quest.say)}</div><div>${esc(quest.brief)}</div></div>`;
 }
 
 function settingsForm(): string {

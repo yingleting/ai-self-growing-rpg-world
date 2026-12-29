@@ -109,11 +109,11 @@ test("an offline world can be entered and walked", async () => {
   assert.equal(kinds.filter((row) => row.size === "normal").length, 3);
   assert.equal(kinds.filter((row) => row.size === "large").length, 1);
   assert.ok(kinds.every((row) => row.name.length > 0));
-  const weapons = all<{ power: number; durability: number; affix: string }>(
-    "SELECT power, durability, affix FROM items WHERE world_id = ? AND kind = 'weapon'",
+  const weapons = all<{ power: number; durability: number; affix: string; note: string }>(
+    "SELECT power, durability, affix, note FROM items WHERE world_id = ? AND kind = 'weapon'",
     who?.world_id,
   );
-  const plain = weapons.filter((row) => !row.affix);
+  const plain = weapons.filter((row) => !row.affix && row.note !== "tutorial-kit");
   assert.ok(plain.length >= 2);
   assert.ok(plain.every((row) => row.power >= 24 && row.power <= 40 && row.durability >= 16 && row.durability <= 24));
   if (!llmReady()) assert.deepEqual(plain.map((row) => row.power).sort(), [28, 36]);
@@ -143,8 +143,60 @@ test("an offline world can be entered and walked", async () => {
     assert.equal(mainRoles.length, 3);
     assert.equal(sideRoles.length, homes.length - 3);
   }
+  const startBiome = get<{ biome: string }>(
+    "SELECT biome FROM regions WHERE world_id = ? AND x = ? AND y = ?",
+    who?.world_id,
+    who?.rx,
+    who?.ry,
+  );
+  assert.equal(startBiome?.biome, "village");
+  const startPeople = all<{ id: string }>(
+    "SELECT npcs.id AS id FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?",
+    who?.world_id,
+    who?.rx,
+    who?.ry,
+  );
+  assert.ok(startPeople.length >= 4);
+  const startShop = get<{ id: string }>(
+    "SELECT npcs.id AS id FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ? AND npcs.shop = 1",
+    who?.world_id,
+    who?.rx,
+    who?.ry,
+  );
+  assert.ok(startShop?.id);
+  const startFoes = all<{ id: string }>(
+    "SELECT monsters.id AS id FROM monsters JOIN regions ON regions.id = monsters.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?",
+    who?.world_id,
+    who?.rx,
+    who?.ry,
+  );
+  assert.ok(startFoes.length >= 1);
+  const buyItem = get<{ id: string; price: number }>("SELECT id, price FROM items WHERE world_id = ? AND note = 'tutorial-buy'", who?.world_id);
+  assert.ok(buyItem?.id);
+  assert.equal(buyItem?.price, 24);
+  const kit = all<{ kind: string }>("SELECT kind FROM items WHERE world_id = ? AND note = 'tutorial-kit'", who?.world_id);
+  assert.deepEqual(kit.map((row) => row.kind).sort(), ["armor", "trinket", "weapon"]);
+  const teach = all<{ template: string; note: string }>(
+    "SELECT template, note FROM chain_steps WHERE world_id = ? AND chain_id = (SELECT id FROM chains WHERE world_id = ? AND kind = 'main') ORDER BY step LIMIT 6",
+    who?.world_id,
+    who?.world_id,
+  );
+  assert.deepEqual(
+    teach.map((row) => row.template),
+    ["visit", "kill", "rest", "deliver", "visit", "visit"],
+  );
   const mainChain = get<{ length: number }>("SELECT length FROM chains WHERE world_id = ? AND kind = 'main'", who?.world_id);
-  assert.ok(mainChain && (mainChain.length === 12 || mainChain.length === 16));
+  assert.ok(mainChain && mainChain.length >= 12);
+  const towns = all<{ x: number; y: number }>("SELECT x, y FROM regions WHERE world_id = ? AND biome = 'town'", who?.world_id);
+  const villages = all<{ x: number; y: number }>("SELECT x, y FROM regions WHERE world_id = ? AND biome = 'village'", who?.world_id);
+  const mainPlaces = all<{ giver_x: number; giver_y: number; at_x: number; at_y: number }>(
+    "SELECT giver_x, giver_y, at_x, at_y FROM chain_steps WHERE world_id = ? AND chain_id = (SELECT id FROM chains WHERE world_id = ? AND kind = 'main')",
+    who?.world_id,
+    who?.world_id,
+  );
+  const used = new Set(mainPlaces.flatMap((row) => [`${row.giver_x},${row.giver_y}`, `${row.at_x},${row.at_y}`]));
+  assert.ok(towns.every((town) => used.has(`${town.x},${town.y}`)));
+  assert.ok(villages.filter((village) => used.has(`${village.x},${village.y}`)).length >= Math.ceil(villages.length / 2));
   const sideChains = all<{ length: number }>("SELECT length FROM chains WHERE world_id = ? AND kind = 'side'", who?.world_id);
   assert.equal(sideChains.length, sideRoles.length);
   assert.ok(sideChains.every((row) => row.length < (mainChain?.length ?? 0) && row.length >= 4));
@@ -161,7 +213,7 @@ test("an offline world can be entered and walked", async () => {
   );
   assert.equal(firstMain?.status, "offered");
   assert.equal(firstMain?.giver_id, guide?.guide_id);
-  assert.notEqual(firstMain?.template, "boss");
+  assert.equal(firstMain?.template, "visit");
   assert.ok(firstMain?.say);
   assert.ok(firstMain?.brief);
   assert.equal(get<{ id: string }>("SELECT id FROM quests WHERE template = 'boss' AND chain_kind = 'main' AND chain_step = 1"), undefined);

@@ -48,6 +48,21 @@ export function mainLength(bosses: number): number {
   return bosses <= 3 ? 12 : 16;
 }
 
+export function firstWorldOf(worldId: string): boolean {
+  return !(get<{ parent_note: string }>("SELECT parent_note FROM worlds WHERE id = ?", worldId)?.parent_note);
+}
+
+export function startSpot(worldId: string): Cell | undefined {
+  const cells = all<Cell>("SELECT x, y, biome FROM regions WHERE world_id = ?", worldId);
+  const towns = cells.filter((cell) => cell.biome === "town").sort(byCoord);
+  const town = towns[0] ?? cells[0];
+  if (!town) return undefined;
+  if (!firstWorldOf(worldId)) return town;
+  const villages = cells.filter((cell) => cell.biome === "village");
+  const near = villages.filter((cell) => dist(cell, town) === 1).sort(byCoord)[0];
+  return near ?? villages.sort(byCoord)[0] ?? town;
+}
+
 export function assignBossRoles(worldId: string, start: Cell): void {
   const homes = all<Home>(
     "SELECT id, x, y, biome, name FROM regions WHERE world_id = ? AND boss_home = 1",
@@ -68,7 +83,7 @@ export async function planChains(
   pitch: string,
   parentNote: string,
 ): Promise<void> {
-  const start = cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0];
+  const start = startSpot(worldId) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0];
   if (!start) return;
   assignBossRoles(worldId, start);
   const spots = spreadCells(cells, start);
@@ -85,17 +100,22 @@ export async function planChains(
   const mainHomes = homes.filter((home) => home.boss_role === "main" || home.boss_role === "final")
     .sort((a, b) => dist(a, start) - dist(b, start));
   const sideHomes = homes.filter((home) => home.boss_role === "side");
-  const length = mainLength(homes.length);
-  const people = await reservePeople(worldId, spots, brief, pitch, length + sideHomes.length * 4 + 8);
+  const tutorial = firstWorldOf(worldId);
+  const people = await reservePeople(worldId, spots, brief, pitch, 24 + sideHomes.length * 6 + (tutorial ? 4 : 0));
   const item = get<{ id: string; name: string }>(
+    "SELECT id, name FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1",
+    worldId,
+  ) ?? get<{ id: string; name: string }>(
     "SELECT id, name FROM items WHERE world_id = ? AND kind = 'trade' LIMIT 1",
     worldId,
   );
-  writeChain(worldId, "main", length, "", buildMainSteps(length, start, spots, mainHomes, people, item));
+  const mainSteps = buildMainSteps(start, cells, spots, mainHomes, people, item, tutorial);
+  writeChain(worldId, "main", mainSteps.length, "", mainSteps);
   sideHomes.forEach((home, index) => {
-    const sideLen = Math.max(4, length - 1);
-    writeChain(worldId, "side", sideLen, "", buildSideSteps(sideLen, start, spots, home, people, index, item));
+    const sideSteps = buildSideSteps(start, cells, spots, home, people, index, item);
+    writeChain(worldId, "side", sideSteps.length, "", sideSteps);
   });
+  const length = mainSteps.length;
   const crossNeed = 2 + (hashSeed(`${worldId}:cross`) % 3);
   for (let index = 0; index < crossNeed; index += 1) {
     const edge = EDGES[(hashSeed(`${worldId}:edge:${index}`) + index) % EDGES.length] ?? "N";
@@ -139,10 +159,7 @@ export function offerChainQuests(worldId: string, region: { id: string; x: numbe
     worldId,
   );
   const mainDone = mainStepsDone(worldId);
-  const start = get<{ x: number; y: number }>(
-    "SELECT x, y FROM regions WHERE world_id = ? AND biome = 'town' ORDER BY y, x LIMIT 1",
-    worldId,
-  );
+  const start = startSpot(worldId);
   const opening = !hold?.main_hold && mainDone === 0 && start && region.x === start.x && region.y === start.y;
   for (const chain of chains) {
     if (chain.kind === "main" && hold?.main_hold) continue;
@@ -352,6 +369,14 @@ export function bindVisitReceivers(): void {
     const fresh = get<QuestRow>("SELECT * FROM quests WHERE id = ?", quest.id);
     if (fresh) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(fresh), quest.id);
   }
+  const backs = all<QuestRow>(
+    "SELECT * FROM quests WHERE template = 'visit' AND status IN ('offered', 'active') AND phrase LIKE '%tutorial-back%' AND (turnin_id IS NULL OR turnin_id = '')",
+  );
+  for (const quest of backs) {
+    const guideId = get<{ guide_id: string }>("SELECT guide_id FROM worlds WHERE id = ?", quest.world_id)?.guide_id ?? "";
+    if (!guideId) continue;
+    run("UPDATE quests SET turnin_id = ? WHERE id = ?", guideId, quest.id);
+  }
 }
 
 function resolveGiver(
@@ -447,10 +472,30 @@ function plantQuest(
   if (step.template === "visit" && step.reserved_npc) {
     run("UPDATE quests SET turnin_id = ? WHERE id = ?", step.reserved_npc, id);
   }
+  if (step.note.includes("tutorial-back")) {
+    const guideId = get<{ guide_id: string }>("SELECT guide_id FROM worlds WHERE id = ?", worldId)?.guide_id ?? "";
+    if (guideId) run("UPDATE quests SET turnin_id = ? WHERE id = ?", guideId, id);
+  }
+  if (step.note.includes("tutorial-buy")) {
+    const buy = get<{ name: string }>("SELECT name FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1", chain.world_id);
+    const person = reservedName(step.reserved_npc) || step.target_name;
+    const hero = player()?.name || "";
+    const you = hero ? `${hero}，` : "";
+    run(
+      "UPDATE quests SET say = ?, phrase = ? WHERE id = ?",
+      `${you}去跟商人买${buy?.name || "那件便宜货"}，交给${person}。`,
+      "tutorial-kit",
+      id,
+    );
+  }
+  if (step.note.includes("tutorial-pay")) {
+    run("UPDATE quests SET phrase = ? WHERE id = ?", "tutorial-pay", id);
+  }
   const stored = get<QuestRow>("SELECT * FROM quests WHERE id = ?", id);
   if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
   run("UPDATE chain_steps SET offered = 1, giver_id = ? WHERE id = ?", giver.id, step.id);
-  if (giver.name) journal(`${giver.name}有事想拜托你。`, player()?.steps ?? 0);
+  const spoken = stored ? stored.say : say;
+  if (spoken) journal(spoken, player()?.steps ?? 0);
 }
 
 function resolveTarget(step: StepRow, chain: { dest_world: string; world_id: string; edge: string }, worldId: string): { ref: string; name: string } {
@@ -599,7 +644,27 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
   const busy = get<{ n: number }>(
     "SELECT COUNT(*) AS n FROM quests WHERE status = 'active' AND chain_kind != 'main'",
   )?.n ?? 0;
-  if (busy >= 3) return;
+  if (busy >= 8) return;
+  const biome = get<{ biome: string }>(
+    "SELECT biome FROM regions WHERE world_id = ? AND x = ? AND y = ?",
+    worldId,
+    region.x,
+    region.y,
+  )?.biome ?? "";
+  const mainDone = Boolean(get<{ done: number }>("SELECT done FROM chains WHERE world_id = ? AND kind = 'main'", worldId)?.done);
+  const quota = biome === "town" ? (mainDone ? 6 : 3) : biome === "village" ? (mainDone ? 4 : 2) : 1;
+  const already = get<{ n: number }>(
+    `SELECT COUNT(*) AS n FROM quests
+     JOIN npcs ON npcs.id = quests.giver_id
+     JOIN regions ON regions.id = npcs.region_id
+     WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?
+       AND quests.chain_kind = '' AND quests.status IN ('offered', 'active')`,
+    worldId,
+    region.x,
+    region.y,
+  )?.n ?? 0;
+  if (already >= quota) return;
+  const room = Math.max(0, quota - already);
   const hero = player()?.name || "";
   const threads = all<{
     id: string;
@@ -617,9 +682,14 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
   let offered = 0;
   let cursor = 0;
   for (const thread of threads) {
-    if (offered >= 2) break;
-    const note = JSON.parse(thread.note || "{}") as { line?: string; giverX?: number; giverY?: number; itemId?: string; personName?: string };
+    if (offered >= room) break;
+    const note = JSON.parse(thread.note || "{}") as { line?: string; giverX?: number; giverY?: number; itemId?: string; personName?: string; after?: number };
+    if (note.after && !mainDone) continue;
+    if (!note.after && mainDone && (biome === "town" || biome === "village") && already + offered >= (biome === "town" ? 3 : 2)) {
+      // 主线完成后优先放和剧情有关的。
+    }
     if (note.giverX !== region.x || note.giverY !== region.y) continue;
+    if (mainDone && (biome === "town" || biome === "village") && !note.after && already >= (biome === "town" ? 3 : 2)) continue;
     const giver = people[cursor % people.length];
     cursor += 1;
     if (!giver) continue;
@@ -664,8 +734,12 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
     if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
     run("UPDATE threads SET used = 1 WHERE id = ?", thread.id);
     offered += 1;
-    if (giver.name) journal(`${giver.name}有事想拜托你。`, player()?.steps ?? 0);
+    if (questSaySafe(id)) journal(questSaySafe(id), player()?.steps ?? 0);
   }
+}
+
+function questSaySafe(id: string): string {
+  return get<{ say: string }>("SELECT say FROM quests WHERE id = ?", id)?.say ?? "";
 }
 
 function giveFinalKey(worldId: string): void {
@@ -715,52 +789,82 @@ function writeChain(worldId: string, kind: ChainKind, length: number, edge: stri
 }
 
 function buildMainSteps(
-  length: number,
   start: Cell,
+  cells: Cell[],
   spots: Cell[],
   homes: Home[],
   people: Person[],
   item: { id: string; name: string } | undefined,
+  tutorial: boolean,
 ): StepDraft[] {
   const steps: StepDraft[] = [];
-  const mid = homes.filter((home) => home.boss_role !== "final");
-  const last = homes.find((home) => home.boss_role === "final") ?? homes[homes.length - 1];
-  const bossAt = bossSlots(length, mid.length);
   let personAt = 0;
-  let spotAt = 0;
-  let follow: Cell | null = null;
-  for (let index = 1; index <= length; index += 1) {
-    const giver = index === 1 ? start : follow ?? spots[(index - 2) % spots.length] ?? start;
-    if (index === length) {
-      steps.push(bossStep(giver, last, "final"));
-      follow = null;
-      continue;
-    }
-    if (index === length - 1) {
-      const step = fillStep("visit", giver, last ?? start, people[personAt++], item, "key");
-      steps.push(step);
-      follow = { x: step.atX, y: step.atY, biome: "" };
-      continue;
-    }
-    const midIndex = bossAt.indexOf(index);
-    if (midIndex >= 0 && mid[midIndex]) {
-      steps.push(bossStep(giver, mid[midIndex], "mid"));
-      follow = null;
-      continue;
-    }
-    const kind = FILL[spotAt % FILL.length] ?? "visit";
-    spotAt += 1;
-    const at = spots[spotAt % spots.length] ?? start;
-    const step = fillStep(kind, giver, at, people[personAt++], item, "");
-    steps.push(step);
-    follow = step.template === "visit" ? { x: step.atX, y: step.atY, biome: "" } : null;
+  let here = start;
+  const takePerson = () => people[personAt++ % Math.max(1, people.length)];
+  if (tutorial) {
+    const second = takePerson();
+    const third = takePerson();
+    steps.push(fillStep("visit", start, start, second, item, "tutorial"));
+    steps.push(fillStep("kill", start, start, second, item, "tutorial"));
+    steps.push(fillStep("rest", start, start, second, item, "tutorial-pay"));
+    steps.push(fillStep("deliver", start, start, third, item, "tutorial-buy"));
+    steps.push(fillStep("visit", start, start, undefined, item, "tutorial-back"));
+    const out = nearestCell(start, cells.filter((cell) => dist(cell, start) >= 1 && dist(cell, start) <= 2)) ?? start;
+    steps.push(fillStep("visit", start, out, takePerson(), item, "leave"));
+    here = out;
   }
-  return steps;
+  const towns = cells.filter((cell) => cell.biome === "town").sort(byCoord);
+  const villages = cells.filter((cell) => cell.biome === "village").sort(byCoord);
+  const needVillage = Math.ceil(villages.length / 2);
+  const cover: Cell[] = [];
+  for (const town of towns) {
+    cover.push(town);
+    if (hashSeed(`${town.x},${town.y}:main2`) % 2 === 0) cover.push(town);
+  }
+  villages.slice(0, needVillage).forEach((village) => cover.push(village));
+  const mid = homes.filter((home) => home.boss_role !== "final").sort((a, b) => dist(a, start) - dist(b, start));
+  const last = homes.find((home) => home.boss_role === "final") ?? homes[homes.length - 1];
+  let midAt = 0;
+  let fillAt = 0;
+  const unused = cover.filter((cell) => !(cell.x === start.x && cell.y === start.y));
+  while (unused.length) {
+    const next = nearestCell(here, unused) ?? unused[0];
+    if (!next) break;
+    unused.splice(unused.findIndex((cell) => cell.x === next.x && cell.y === next.y), 1);
+    here = walkToward(steps, here, next, cells, takePerson, item, "");
+    const kind = FILL[fillAt % FILL.length] ?? "visit";
+    fillAt += 1;
+    const step = fillStep(kind, here, next, takePerson(), item, "");
+    steps.push(step);
+    here = step.template === "visit" || step.template === "deliver" ? next : here;
+    if (midAt < mid.length && fillAt % 3 === 0) {
+      const home = mid[midAt++];
+      if (home) {
+        here = walkToward(steps, here, home, cells, takePerson, item, "mid");
+        steps.push(bossStep(here, home, "mid"));
+        here = home;
+      }
+    }
+  }
+  while (midAt < mid.length) {
+    const home = mid[midAt++];
+    if (!home) break;
+    here = walkToward(steps, here, home, cells, takePerson, item, "mid");
+    steps.push(bossStep(here, home, "mid"));
+    here = home;
+  }
+  if (last) {
+    here = walkToward(steps, here, last, cells, takePerson, item, "key");
+    const keyStep = fillStep("visit", here, last, takePerson(), item, "key");
+    steps.push(keyStep);
+    steps.push(bossStep(last, last, "final"));
+  }
+  return steps.length ? steps : [fillStep("visit", start, start, takePerson(), item, "")];
 }
 
 function buildSideSteps(
-  length: number,
   start: Cell,
+  cells: Cell[],
   spots: Cell[],
   home: Home,
   people: Person[],
@@ -768,21 +872,61 @@ function buildSideSteps(
   item: { id: string; name: string } | undefined,
 ): StepDraft[] {
   const steps: StepDraft[] = [];
-  let follow: Cell | null = null;
-  for (let index = 1; index <= length; index += 1) {
-    const giver = follow ?? spots[(index + salt) % spots.length] ?? start;
-    if (index === length) {
-      steps.push(bossStep(giver, home, "side"));
-      follow = null;
-      continue;
-    }
-    const kind = FILL[(index + salt) % FILL.length] ?? "visit";
-    const at = spots[(index + salt + 1) % spots.length] ?? home;
-    const step = fillStep(kind, giver, at, people[(index + salt) % Math.max(1, people.length)], item, "side");
+  let personAt = salt;
+  const takePerson = () => people[personAt++ % Math.max(1, people.length)];
+  let here = nearestCell(home, spots.filter((cell) => dist(cell, home) <= 2)) ?? start;
+  const nodes = cells
+    .filter((cell) => cell.biome !== "wild" && dist(cell, home) <= 3)
+    .sort((a, b) => dist(a, home) - dist(b, home))
+    .slice(0, 3);
+  for (const node of nodes) {
+    here = walkToward(steps, here, node, cells, takePerson, item, "side");
+    const kind = FILL[(steps.length + salt) % FILL.length] ?? "visit";
+    const step = fillStep(kind, here, node, takePerson(), item, "side");
     steps.push(step);
-    follow = step.template === "visit" ? { x: step.atX, y: step.atY, biome: "" } : null;
+    here = node;
+  }
+  here = walkToward(steps, here, home, cells, takePerson, item, "side");
+  steps.push(bossStep(here, home, "side"));
+  while (steps.length < 4) {
+    const at = nearestCell(here, spots.filter((cell) => dist(cell, here) <= 2)) ?? home;
+    steps.splice(steps.length - 1, 0, fillStep("visit", here, at, takePerson(), item, "side"));
+    here = at;
   }
   return steps;
+}
+
+function walkToward(
+  steps: StepDraft[],
+  from: Cell,
+  to: Cell,
+  cells: Cell[],
+  takePerson: () => Person | undefined,
+  item: { id: string; name: string } | undefined,
+  tag: string,
+): Cell {
+  let here = from;
+  let guard = 0;
+  while (dist(here, to) > 2 && guard < 24) {
+    guard += 1;
+    const next = stepToward(here, to, cells);
+    if (!next || (next.x === here.x && next.y === here.y)) break;
+    if (next.biome === "wild" || dist(here, to) > 2) {
+      steps.push(fillStep("visit", here, next, takePerson(), item, tag || "relay"));
+    }
+    here = next;
+  }
+  return here;
+}
+
+function stepToward(from: Cell, to: Cell, cells: Cell[]): Cell | undefined {
+  const options = cells.filter((cell) => dist(cell, from) === 1);
+  options.sort((a, b) => dist(a, to) - dist(b, to) || byCoord(a, b));
+  return options[0];
+}
+
+function nearestCell(from: Cell, pool: Cell[]): Cell | undefined {
+  return [...pool].sort((a, b) => dist(a, from) - dist(b, from) || byCoord(a, b))[0];
 }
 
 function buildCrossSteps(
@@ -852,8 +996,21 @@ function fillStep(
   item: { id: string; name: string } | undefined,
   tag: string,
 ): StepDraft {
-  if ((kind === "talk" || kind === "deliver" || kind === "visit") && !person) kind = "visit";
+  if ((kind === "talk" || kind === "deliver" || kind === "visit") && !person) kind = kind === "visit" ? "visit" : "visit";
   if (kind === "deliver" && !item) kind = "visit";
+  if (kind === "rest") {
+    return {
+      template: "rest",
+      giverX: giver.x,
+      giverY: giver.y,
+      atX: at.x,
+      atY: at.y,
+      reserved: "",
+      targetName: regionName(at),
+      targetRef: "",
+      note: tag,
+    };
+  }
   return {
     template: kind,
     giverX: giver.x,
@@ -884,7 +1041,7 @@ function regionName(cell: { x: number; y: number; name?: string }): string {
 function refreshStepPlaces(worldId: string): void {
   const steps = all<StepRow>("SELECT * FROM chain_steps WHERE world_id = ?", worldId);
   for (const step of steps) {
-    if (step.template !== "visit" && step.template !== "kill" && step.template !== "boss") continue;
+    if (step.template !== "visit" && step.template !== "kill" && step.template !== "boss" && step.template !== "rest") continue;
     const name = regionNameAt(worldId, step.at_x, step.at_y);
     if (name && name !== "那里") run("UPDATE chain_steps SET target_name = ? WHERE id = ?", name, step.id);
   }
