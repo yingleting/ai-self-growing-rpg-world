@@ -1,4 +1,4 @@
-# my-ai-game
+# ai-self-growing-rpg-world
 
 Write one sentence. Walk into a world that grows as you enter it.
 
@@ -6,7 +6,7 @@ This is a small game built to show one split: **the model writes flavor, the cod
 
 The game is playable with no language model. With a model, names, sightings, and talk follow your sentence more closely. Default language is English; Chinese is on the title page and in Settings.
 
-[中文说明](README_zh.md) · [The approach](APPROACH.md) · [Windows play pack](https://github.com/yingleting/my-ai-game/releases)
+[中文说明](README_zh.md) · [The approach](APPROACH.md) · [Windows play pack](https://github.com/yingleting/ai-self-growing-rpg-world/releases)
 
 ![Title page: write a few lines about the place you want to go](docs/title.png)
 
@@ -16,7 +16,7 @@ The game is playable with no language model. With a model, names, sightings, and
 
 ## Try it
 
-**Windows, no Node install.** Download the zip from [Releases](https://github.com/yingleting/my-ai-game/releases), unzip it, and double-click `启动my-ai-game.bat`. The browser opens by itself. `怎么玩.txt` in that folder is a shorter page.
+**Windows, no Node install.** Download the zip from [Releases](https://github.com/yingleting/ai-self-growing-rpg-world/releases), unzip it, and double-click `启动my-ai-game.bat`. The browser opens by itself. `怎么玩.txt` in that folder is a shorter page.
 
 **From source** (Node 24):
 
