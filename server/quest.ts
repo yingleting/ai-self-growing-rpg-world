@@ -1,4 +1,6 @@
 import { get } from "./db.ts";
+import { t } from "./i18n.ts";
+import { shown } from "./shown.ts";
 import { hasItem } from "./util.ts";
 
 export type QuestRow = {
@@ -51,10 +53,10 @@ export function questCanTurn(quest: QuestRow): boolean {
 }
 
 export function questStatusLabel(quest: QuestRow): string {
-  if (quest.status === "offered") return "未答应";
-  if (quest.status === "done") return "已完成";
-  if (quest.status === "active" && questCanTurn(quest)) return "可交差";
-  if (quest.status === "active") return "进行中";
+  if (quest.status === "offered") return t("quest.offered");
+  if (quest.status === "done") return t("quest.done");
+  if (quest.status === "active" && questCanTurn(quest)) return t("quest.ready");
+  if (quest.status === "active") return t("quest.active");
   return quest.status;
 }
 
@@ -62,52 +64,52 @@ export function liveBrief(quest: QuestRow): string {
   const giver = npcName(quest.giver_id);
   const reward = rewardText(quest);
   if (quest.template === "visit") {
-    const place = quest.target_name || regionName(quest.target_ref) || "那里";
-    const host = personName(quest.turnin_id) || "那里的人";
+    const place = displayPlace(quest) || t("brief.there");
+    const host = personName(quest.turnin_id) || t("brief.host");
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? `已到，去找${host}说一声。` : "未到。";
-    return `到${place}找${host}。${progress}${reward}`;
+    const progress = done ? t("brief.visitDone", { host }) : t("brief.visitWait");
+    return t("brief.visit", { place, host, progress, reward });
   }
   if (quest.template === "kill") {
-    const place = quest.target_name || regionName(quest.target_ref) || "那里";
+    const place = displayPlace(quest) || t("brief.there");
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? `已打倒，回来找${giver || "托付的人"}。` : "未打倒。";
-    return `在${place}打倒挡路的。${progress}${reward}`;
+    const progress = done ? t("brief.killDone", { giver: giver || t("brief.giver") }) : t("brief.killWait");
+    return t("brief.kill", { place, progress, reward });
   }
   if (quest.template === "talk") {
-    const person = quest.target_name || npcName(quest.target_ref) || "那个人";
+    const person = npcName(quest.target_ref) || quest.target_name || t("brief.person");
     const place = npcPlace(quest.target_ref);
     const done = quest.count_have >= quest.count_need;
-    const where = place ? `去${place}找${person}` : `去找${person}`;
-    const progress = done ? `话已带到，回来找${giver || "托付的人"}。` : "话还没带到。";
-    return `${where}把话带到，再回来。${progress}${reward}`;
+    const where = place ? t("brief.talkWhere", { place, person }) : t("brief.talkFind", { person });
+    const progress = done ? t("brief.talkDone", { giver: giver || t("brief.giver") }) : t("brief.talkWait");
+    return t("brief.talk", { where, progress, reward });
   }
   if (quest.template === "deliver") {
     const [itemId, receiverId] = quest.target_ref.split("|");
-    const item = itemName(itemId) || quest.target_name || "那件东西";
-    const receiver = npcName(receiverId) || "收东西的人";
-    const held = itemId && hasItem(itemId) ? "东西在你身上。" : "东西还不在你身上。";
-    const buy = itemId && isTutorialBuy(itemId) ? `先向商人买${item}。` : "";
-    return `${buy}把${item}送到${receiver}手上。${held}${reward}`;
+    const item = itemName(itemId) || quest.target_name || t("brief.item");
+    const receiver = npcName(receiverId) || t("brief.receiver");
+    const held = itemId && hasItem(itemId) ? t("brief.held") : t("brief.unheld");
+    const buy = itemId && isTutorialBuy(itemId) ? t("brief.deliverBuy", { item }) : "";
+    return t("brief.deliver", { buy, item, receiver, held, reward });
   }
   if (quest.template === "rest") {
-    const place = quest.target_name || regionName(quest.target_ref) || "这里";
+    const place = displayPlace(quest) || t("brief.here");
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? `体力回来了，回来找${giver || "托付的人"}。` : "还没去补体力。";
-    return `在${place}用能回血的地方把体力补回来。${progress}${reward}`;
+    const progress = done ? t("brief.restDone", { giver: giver || t("brief.giver") }) : t("brief.restWait");
+    return t("brief.rest", { place, progress, reward });
   }
   if (quest.template === "boss") {
-    const place = quest.target_name || regionName(quest.target_ref) || "那里";
+    const place = displayPlace(quest) || t("brief.there");
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? `已打倒，回来找${giver || "托付的人"}。` : "未打倒。";
-    const lock = quest.chain_kind === "main" && isFinalBossRegion(quest.target_ref) ? "那一间锁着，要先拿到钥匙。" : "";
-    return `到${place}打倒最难对付的。${lock}${progress}${reward}`;
+    const progress = done ? t("brief.killDone", { giver: giver || t("brief.giver") }) : t("brief.killWait");
+    const lock = quest.chain_kind === "main" && isFinalBossRegion(quest.target_ref) ? t("brief.bossLock") : "";
+    return t("brief.boss", { place, lock, progress, reward });
   }
   if (quest.template === "cross") {
-    const dir = quest.target_name || "边境外";
+    const dir = quest.target_name || t("brief.beyond");
     const done = quest.count_have >= quest.count_need;
-    const progress = done ? "已经走出去了。" : "还没走出去。";
-    return `到当前世界的${dir}走出去。${progress}${reward}`;
+    const progress = done ? t("brief.crossDone") : t("brief.crossWait");
+    return t("brief.cross", { dir, progress, reward });
   }
   const old = (quest.brief || quest.phrase || quest.target_name).trim();
   return old ? `${old}${reward}` : reward.trim();
@@ -117,26 +119,26 @@ export function spineBrief(worldId: string, quests: QuestRow[]): string {
   const done = get<{ goal_done: string }>("SELECT goal_done FROM worlds WHERE id = ?", worldId)?.goal_done?.trim();
   const main = quests.filter((quest) => quest.chain_kind === "main" && quest.world_id === worldId);
   if (main.some((quest) => quest.template === "boss" && quest.status === "done" && isFinalBossRegion(quest.target_ref))) {
-    return done || "大事已了结。";
+    return done || t("brief.done");
   }
   const current = main.find((quest) => quest.status === "offered" || quest.status === "active");
   if (current) {
     if (current.status === "offered") {
       const guide = npcName(current.giver_id);
-      return guide ? `听${guide}说。${liveBrief(current)}` : liveBrief(current);
+      return guide ? t("brief.listen", { guide, brief: liveBrief(current) }) : liveBrief(current);
     }
     return liveBrief(current);
   }
   const hold = get<{ main_hold: number; guide_quest: string }>("SELECT main_hold, guide_quest FROM worlds WHERE id = ?", worldId);
   if (hold?.main_hold) {
     const lead = quests.find((quest) => quest.id === hold.guide_quest);
-    return lead ? liveBrief(lead) : "先把带来的事办了。";
+    return lead ? liveBrief(lead) : t("brief.hold");
   }
   const legacy = quests.find((quest) => quest.template === "boss" && !quest.chain_id);
-  if (legacy?.status === "done") return done || "大事已了结。";
+  if (legacy?.status === "done") return done || t("brief.done");
   if (!legacy || legacy.status === "offered") {
     const guide = npcName(legacy?.giver_id || guideId(worldId));
-    return guide ? `听${guide}说。` : "听引路人说。";
+    return guide ? t("brief.listenOnly", { guide }) : t("brief.listenGuide");
   }
   return liveBrief(legacy);
 }
@@ -160,34 +162,37 @@ export function draftSay(input: {
   reward: string;
   edge?: string;
 }): string {
-  const you = input.player ? `${input.player}，` : "";
-  const pay = input.reward ? `事成之后${input.reward}。` : "事成之后我不会亏待你。";
-  if (input.template === "visit") return `${you}去${input.place}找${input.person || "那里的人"}，看看那边现在怎么样。${pay}`;
-  if (input.template === "kill") return `${you}${input.place}有挡路的，我过不去。你去打倒，回来找我。${pay}`;
-  if (input.template === "talk") return `${you}有句话要带到${input.place ? input.place + "的" : ""}${input.person}那里。带到了再回来。${pay}`;
-  if (input.template === "deliver") return `${you}把${input.item}送到${input.person}手上。送到了再回来。${pay}`;
-  if (input.template === "rest") return `${you}你先去${input.place}把体力补回来，再来找我。${pay}`;
-  if (input.template === "boss") return `${you}${input.place}有个最难对付的。你去了结，回来找我。${pay}`;
-  if (input.template === "cross") return `${you}有件事要到这片地方的${input.place || "边境外"}去办。你先走出去，再找那边的人。${pay}`;
-  return `${you}有件事想拜托你。${pay}`;
+  const you = input.player ? t("say.you", { name: input.player }) : "";
+  const pay = input.reward ? t("say.pay", { reward: input.reward }) : t("say.payPlain");
+  if (input.template === "visit") return t("say.visit", { you, place: input.place, person: input.person || t("brief.host"), pay });
+  if (input.template === "kill") return t("say.kill", { you, place: input.place, pay });
+  if (input.template === "talk") {
+    const place = input.place ? t("say.talkPlace", { place: input.place }) : "";
+    return t("say.talk", { you, person: input.person, place, pay });
+  }
+  if (input.template === "deliver") return t("say.deliver", { you, item: input.item, person: input.person, pay });
+  if (input.template === "rest") return t("say.rest", { you, place: input.place, pay });
+  if (input.template === "boss") return t("say.boss", { you, place: input.place, pay });
+  if (input.template === "cross") return t("say.cross", { you, place: input.place || t("brief.beyond"), pay });
+  return t("say.other", { you, pay });
 }
 
 export function draftReward(gold: number, itemId: string | null): string {
   const item = itemName(itemId);
-  if (gold > 0 && item) return `给你${gold}钱，还有${item}`;
-  if (gold > 0) return `给你${gold}钱`;
-  if (item) return `给你${item}`;
-  if (itemId) return "给你一件东西";
+  if (gold > 0 && item) return t("reward.both", { gold, item });
+  if (gold > 0) return t("reward.gold", { gold });
+  if (item) return t("reward.item", { item });
+  if (itemId) return t("reward.thing");
   return "";
 }
 
 function rewardText(quest: QuestRow): string {
   const pay = draftReward(quest.reward_gold, quest.reward_item);
   if (!pay) {
-    if (quest.template === "boss" && quest.chain_kind === "main") return "交差后给你一件东西。";
+    if (quest.template === "boss" && quest.chain_kind === "main") return t("brief.payItem");
     return "";
   }
-  return `交差后${pay}。`;
+  return t("brief.pay", { pay });
 }
 
 function isFinalBossRegion(regionId: string): boolean {
@@ -197,7 +202,7 @@ function isFinalBossRegion(regionId: string): boolean {
 
 function npcName(id: string | null | undefined): string {
   if (!id) return "";
-  return get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", id)?.name ?? "";
+  return shown("npcs", id);
 }
 
 function personName(id: string | null | undefined): string {
@@ -211,7 +216,7 @@ function personName(id: string | null | undefined): string {
 
 function itemName(id: string | null | undefined): string {
   if (!id) return "";
-  return get<{ name: string }>("SELECT name FROM items WHERE id = ?", id)?.name ?? "";
+  return shown("items", id);
 }
 
 function isTutorialBuy(id: string): boolean {
@@ -220,17 +225,17 @@ function isTutorialBuy(id: string): boolean {
 
 function regionName(id: string): string {
   if (!id) return "";
-  return get<{ name: string }>("SELECT name FROM regions WHERE id = ?", id)?.name ?? "";
+  return shown("regions", id);
+}
+
+function displayPlace(quest: QuestRow): string {
+  return regionName(quest.target_ref) || quest.target_name;
 }
 
 function npcPlace(id: string): string {
   if (!id) return "";
-  return (
-    get<{ name: string }>(
-      "SELECT regions.name AS name FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE npcs.id = ?",
-      id,
-    )?.name ?? ""
-  );
+  const regionId = get<{ region_id: string }>("SELECT region_id FROM npcs WHERE id = ?", id)?.region_id ?? "";
+  return regionName(regionId);
 }
 
 function guideId(worldId: string): string {

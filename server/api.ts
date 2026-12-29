@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { databaseError, initDatabase } from "./db.ts";
 import { readConfig, writeConfig } from "./config.ts";
+import { asLang, t } from "./i18n.ts";
 import { isLlmHardError, listModels, testModel } from "./llm.ts";
 import { act, move, startGame, talk } from "./play.ts";
 import { answerHelp } from "./help.ts";
@@ -137,6 +138,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: string): P
     const prev = readConfig();
     const data = await readBody(req);
     writeConfig({
+      lang: data.lang === undefined ? prev.lang : asLang(data.lang),
       llm: {
         baseUrl: text(data.baseUrl, prev.llm.baseUrl).replace(/\/$/, ""),
         apiKey: data.clearKey ? "" : text(data.apiKey, "") || prev.llm.apiKey,
@@ -147,7 +149,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, url: string): P
     send(res, 200, buildView());
     return;
   }
-  send(res, 404, { error: "没有这个接口" });
+  send(res, 404, { error: t("error.api") });
 }
 
 async function readBody(req: IncomingMessage): Promise<Record<string, unknown>> {

@@ -1,9 +1,12 @@
 // 页面只负责画。格子、对话、战斗和存档都由服务器算好再送来。
+import { t, type Lang } from "./i18n.ts";
+
 type Cell = { ch: string; kind: string; note: string };
 type Action = { id: string; label: string; hint: string };
 type Hint = { id: string; text: string };
 type View = {
   screen: "title" | "play" | "error";
+  lang: Lang;
   error: string;
   note: string;
   world: string;
@@ -33,7 +36,7 @@ type View = {
   talk: { name: string; shop: Array<{ id: string; name: string; price: number }>; memories: Array<{ id: string; text: string }> } | null;
   combat: { name: string; hp: number; max: number; mp: number; maxMp: number } | null;
   actions: Action[];
-  settings: { baseUrl: string; model: string; hasKey: boolean; saveFile: string };
+  settings: { lang: Lang; baseUrl: string; model: string; hasKey: boolean; saveFile: string };
   palette: Palette;
 };
 
@@ -41,7 +44,7 @@ type Palette = { paper: string; ink: string; muted: string; quest: string; shop:
 
 const app = document.querySelector("#app");
 let view: View | null = null;
-let tab = "地图";
+let tab = "map";
 let busy = false;
 let pending: string | null = null;
 let atlasLine = "";
@@ -106,7 +109,7 @@ async function post(url: string, body: unknown): Promise<View> {
   });
   const next = (await response.json()) as Partial<View> & { error?: string };
   if (!response.ok || !next.screen || (next.screen !== "title" && next.screen !== "play" && next.screen !== "error")) {
-    throw new Error(typeof next.error === "string" && next.error ? next.error : "请求失败，请稍后再试。");
+    throw new Error(typeof next.error === "string" && next.error ? next.error : tt("error.request"));
   }
   const viewNext = next as View;
   if (typeof viewNext.note === "string") note = viewNext.note;
@@ -137,10 +140,10 @@ function needsFresh(dir: string): boolean {
   if (!here) return true;
   const next = view.atlas.find((cell) => cell.x === here.x + delta[0] && cell.y === here.y + delta[1]);
   if (!next) {
-    paving = "另一片地方";
+    paving = tt("gen.otherLand");
     return true;
   }
-  paving = next.name || "这一格";
+  paving = next.name || tt("gen.thisCell");
   return !next.generated;
 }
 
@@ -185,17 +188,17 @@ function paintGeneration(progress: Progress): void {
       grid.push(line);
     }
   }
-  const lines = progress.lines.length ? progress.lines : ["正在准备…"];
+  const lines = progress.lines.length ? progress.lines : [tt("gen.ready")];
   const model = progress.model ?? { yes: 0, no: 0, cache: 0 };
-  const modelLine = `模型：用上 ${model.yes} 次，离线 ${model.no} 次，缓存 ${model.cache} 次`;
+  const modelLine = tt("gen.model", { yes: model.yes, no: model.no, cache: model.cache });
   applyPalette(progress.palette);
-  const pavingLine = paving ? (paving === "另一片地方" ? "从边境到了另一片地方" : `在铺${paving}`) : "";
+  const pavingLine = paving ? (paving === tt("gen.otherLand") ? tt("gen.crossed") : tt("gen.paving", { name: paving })) : "";
   if (keepPlay && view?.screen === "play") {
     app.innerHTML = `<div id="column">
       <h1>my-ai-game</h1>
       <div id="status">${esc(view.world)} · ${esc(view.region)}</div>
       ${pavingLine ? `<p id="hint">${esc(pavingLine)}</p>` : ""}
-      <div id="map">${pavingLine || "在铺这一格"}</div>
+      <div id="map">${pavingLine || tt("gen.pavingHere")}</div>
       <div id="log">${lines.map((line) => `<div>${esc(line)}</div>`).join("")}<div>${esc(modelLine)}</div></div>
     </div>`;
     stickLog();
@@ -228,9 +231,10 @@ async function load(): Promise<void> {
 
 function render(): void {
   if (!app || !view) return;
+  document.documentElement.lang = view.lang === "zh" ? "zh" : "en";
   if (view.screen === "error") {
     applyPalette(null);
-    app.innerHTML = `<div id="column"><h1>my-ai-game</h1><p>${esc(view.error || "存档打不开")}</p></div>`;
+    app.innerHTML = `<div id="column"><h1>my-ai-game</h1><p>${esc(view.error || tt("error.save"))}</p></div>`;
     return;
   }
   if (view.screen === "title") {
@@ -238,10 +242,11 @@ function render(): void {
     if (view.note) note = view.note;
     app.innerHTML = `<div id="column">
       <h1>my-ai-game</h1>
-      <p>写一段话，说明你要去的地方。</p>
+      <p>${esc(tt("title.lead"))}</p>
       <textarea id="pitch"></textarea>
-      <div><button id="enter" type="button">进入</button></div>
-      <p>可以不填模型，不填也能进。填了名字和见闻会更贴这段话。</p>
+      <div><button id="enter" type="button">${esc(tt("title.enter"))}</button></div>
+      <p>${esc(tt("title.offline"))}</p>
+      ${langSwitch()}
       ${settingsForm()}
       <p id="hint">${esc(note)}</p>
     </div>`;
@@ -263,31 +268,31 @@ function render(): void {
     });
     return;
   }
-  const saved = view.saved ? " 已记下" : "";
+  const saved = view.saved ? tt("status.saved") : "";
   if (typeof view.note === "string") note = view.note;
   applyPalette(view.palette);
   const hint = view.hint
-    ? `<div id="tip"><div>${esc(view.hint.text)}</div><button type="button" data-act="hint:${esc(view.hint.id)}">知道了</button></div>`
+    ? `<div id="tip"><div>${esc(view.hint.text)}</div><button type="button" data-act="hint:${esc(view.hint.id)}">${esc(tt("hint.ok"))}</button></div>`
     : "";
   app.innerHTML = `<div id="column">
     <h1>my-ai-game</h1>
-    <div id="status">体力 ${meter(view.hp, view.maxHp)} ${view.hp}/${view.maxHp}${view.maxMp > 0 ? `　蓝 ${meter(view.mp, view.maxMp)} ${view.mp}/${view.maxMp}` : ""}　钱 ${view.gold}　步 ${view.steps}${saved}<br>${esc(view.world)} · ${esc(view.region)}${view.goal ? `<br>主线：${esc(view.goal)}` : ""}${view.next ? `<br>眼前：${esc(view.next)}` : ""}${view.combat ? `<br>${esc(view.combat.name)} 体力 ${meter(view.combat.hp, view.combat.max)} ${view.combat.hp}/${view.combat.max}${view.combat.maxMp > 0 ? `　蓝 ${meter(view.combat.mp, view.combat.maxMp)} ${view.combat.mp}/${view.combat.maxMp}` : ""}` : ""}</div>
+    <div id="status">${esc(tt("status.hp"))} ${meter(view.hp, view.maxHp)} ${view.hp}/${view.maxHp}${view.maxMp > 0 ? ` ${esc(tt("status.mp"))} ${meter(view.mp, view.maxMp)} ${view.mp}/${view.maxMp}` : ""} ${esc(tt("status.gold"))} ${view.gold} ${esc(tt("status.steps"))} ${view.steps}${saved}<br>${esc(view.world)} · ${esc(view.region)}${view.goal ? `<br>${esc(tt("status.goal"))}${esc(view.goal)}` : ""}${view.next ? `<br>${esc(tt("status.next"))}${esc(view.next)}` : ""}${view.combat ? `<br>${esc(view.combat.name)} ${esc(tt("status.hp"))} ${meter(view.combat.hp, view.combat.max)} ${view.combat.hp}/${view.combat.max}${view.combat.maxMp > 0 ? ` ${esc(tt("status.mp"))} ${meter(view.combat.mp, view.combat.maxMp)} ${view.combat.mp}/${view.combat.maxMp}` : ""}` : ""}</div>
     ${view.arrive ? `<p id="arrive">${esc(view.arrive)}</p>` : ""}
     ${note ? `<p id="hint">${esc(note)}</p>` : ""}
     ${hint}
     <div id="map">${drawMap(view.map)}</div>
     <div id="map-line">${esc(mapLine)}</div>
     <div id="log">${view.log.map((line) => `<div>${esc(line)}</div>`).join("") || "<div>……</div>"}</div>
-    <div id="tabs">${["地图", "舆图", "行囊", "任务", "帮助", "图例", "设置"].map((name) => `<button type="button" class="${tab === name ? "on" : ""}" data-tab="${name}">${name}</button>`).join("")}</div>
+    <div id="tabs">${(["map", "atlas", "bag", "quests", "help", "glyphs", "settings"] as const).map((name) => `<button type="button" class="${tab === name ? "on" : ""}" data-tab="${name}">${esc(tt(`tab.${name}`))}</button>`).join("")}</div>
     <div id="panel">${panel()}</div>
     <div id="actions">${view.actions.map((action) => `<button type="button" data-act="${esc(action.id)}" title="${esc(action.hint || "")}">${esc(action.label)}</button>`).join("")}</div>
-    ${view.talk ? `<form id="say"><input id="line" autocomplete="off" placeholder="对${esc(view.talk.name)}说"><button type="submit">说</button></form>${memories(view.talk)}` : ""}
+    ${view.talk ? `<form id="say"><input id="line" autocomplete="off" placeholder="${esc(tt("talk.placeholder", { name: view.talk.name }))}"><button type="submit">${esc(tt("talk.send"))}</button></form>${memories(view.talk)}` : ""}
   </div>`;
   stickLog();
   document.querySelectorAll<HTMLButtonElement>("[data-tab]").forEach((button) => {
     button.addEventListener("click", () => {
-      const name = button.dataset.tab ?? "地图";
-      tab = tab === "图例" && name === "图例" ? "地图" : name;
+      const name = button.dataset.tab ?? "map";
+      tab = tab === "glyphs" && name === "glyphs" ? "map" : name;
       render();
     });
   });
@@ -340,7 +345,7 @@ function glyphBlock(): string {
 
 function panel(): string {
   if (!view) return "";
-  if (tab === "舆图") {
+  if (tab === "atlas") {
     const width = Math.max(0, ...view.atlas.map((cell) => cell.x)) + 1;
     const height = Math.max(0, ...view.atlas.map((cell) => cell.y)) + 1;
     const grid: string[] = [];
@@ -363,26 +368,26 @@ function panel(): string {
     const top = `${bar("N", rim.n, "─".repeat(Math.max(1, width + 2)))}`;
     const framed = grid.map((line) => `${bar("W", rim.w, "│")}${line}${bar("E", rim.e, "│")}`);
     const bottom = `${bar("S", rim.s, "─".repeat(Math.max(1, width + 2)))}`;
-    return `<div id="atlas">${top}<br>${framed.join("<br>")}<br>${bottom}</div><div id="atlas-line">${esc(atlasLine || "点一格，看名字和见闻。* 是你。有事的格子是任务色。四边是世界边缘。")}</div>`;
+    return `<div id="atlas">${top}<br>${framed.join("<br>")}<br>${bottom}</div><div id="atlas-line">${esc(atlasLine || tt("atlas.hint"))}</div>`;
   }
-  if (tab === "行囊") {
+  if (tab === "bag") {
     if (!view) return "";
     const page = view;
-    const worn = `<div class="row">手上：${esc(page.worn.hand || "空")}　身上：${esc(page.worn.body || "空")}　佩着：${esc(page.worn.wear || "空")}</div>`;
+    const worn = `<div class="row">${esc(tt("bag.hand"))}${esc(page.worn.hand || tt("bag.emptySlot"))} ${esc(tt("bag.body"))}${esc(page.worn.body || tt("bag.emptySlot"))} ${esc(tt("bag.wear"))}${esc(page.worn.wear || tt("bag.emptySlot"))}</div>`;
     const rows = page.bag.map((item) => {
-      const sell = item.kind === "key" || item.kind === "thing" ? "" : ` <button type="button" data-sell="${esc(item.id)}">卖</button>`;
+      const sell = item.kind === "key" || item.kind === "thing" ? "" : ` <button type="button" data-sell="${esc(item.id)}">${esc(tt("bag.sell"))}</button>`;
       const wear = page.canWear && item.slot
         ? item.worn
-          ? ` <button type="button" data-unwear="${esc(item.slot)}">卸下</button>`
-          : ` <button type="button" data-wear="${esc(item.id)}">换上</button>`
+          ? ` <button type="button" data-unwear="${esc(item.slot)}">${esc(tt("bag.unwear"))}</button>`
+          : ` <button type="button" data-wear="${esc(item.id)}">${esc(tt("bag.wearOn"))}</button>`
         : "";
-      const affix = item.affixName ? `（${item.affixName}）` : "";
-      const left = item.durability > 0 ? ` 耐久${item.durability}` : "";
-      return `<div class="row">${esc(item.name)}${esc(affix)} × ${item.qty}${left}${item.worn ? "（带着）" : ""}${wear}${sell}</div>`;
+      const affix = item.affixName ? ` (${item.affixName})` : "";
+      const left = item.durability > 0 ? tt("bag.durability", { n: item.durability }) : "";
+      return `<div class="row">${esc(item.name)}${esc(affix)} × ${item.qty}${left}${item.worn ? esc(tt("bag.worn")) : ""}${wear}${sell}</div>`;
     });
-    return worn + (rows.join("") || "<div>空的。</div>");
+    return worn + (rows.join("") || `<div>${esc(tt("bag.empty"))}</div>`);
   }
-  if (tab === "任务") {
+  if (tab === "quests") {
     const open = view.quests.filter((quest) => showDoneQuests || !quest.done);
     const rank = (quest: View["quests"][number]) => {
       if (quest.done) return 3;
@@ -391,72 +396,95 @@ function panel(): string {
       return 2;
     };
     const rows = [...open].sort((a, b) => rank(a) - rank(b)).map((quest) => questBlock(quest)).join("");
-    const toggle = `<button type="button" id="quest-done">${showDoneQuests ? "藏起已完成" : "显示已完成"}</button>`;
-    return `<div class="row">主线：${esc(view.goal)}</div>${toggle}${rows || "<div>现在没有要办的事。</div>"}`;
+    const toggle = `<button type="button" id="quest-done">${esc(showDoneQuests ? tt("quest.hideDone") : tt("quest.showDone"))}</button>`;
+    return `<div class="row">${esc(tt("status.goal"))}${esc(view.goal)}</div>${toggle}${rows || `<div>${esc(tt("quest.none"))}</div>`}`;
   }
-  if (tab === "帮助") {
+  if (tab === "help") {
     const ask = view.canAsk
-      ? `<form id="ask"><input id="ask-line" autocomplete="off" placeholder="问怎么玩，或问已经知道的事"><button type="submit">问</button></form>${helpSay ? `<div class="row">${esc(helpSay)}</div>` : ""}`
-      : `<div class="row">没接上模型时，这里只放说明。符号对照如下。</div>`;
-    return `<div class="row">走路：W A S D。走上一个人就能说话。</div>
-      <div class="row">任务页一条一个框。先写对方原话，底下是要你做什么和进度。已完成的默认藏着，要点「显示已完成」才看见。当前世界的主线排在最前。对话里点「答应」「交差」。探访和送东西在当地交给该找的人。</div>
-      <div class="row">第一片世界从村子里起步，先办村里的几件小事。主线是一步一步往外走的大事，最后才打倒这片地方最难对付的。可以不接。小地图和舆图上的 * 都是你。舆图四边是世界边缘，有事要往那边去时会变成任务色。</div>
-      <div class="row">打架时把鼠标放在按钮上，能看到这一下做什么。</div>
-      <div class="row">存档会自己记下。删档和换档见设置。</div>
-      <button type="button" id="hints-again">再显示新手提示</button>
+      ? `<form id="ask"><input id="ask-line" autocomplete="off" placeholder="${esc(tt("help.askPh"))}"><button type="submit">${esc(tt("help.ask"))}</button></form>${helpSay ? `<div class="row">${esc(helpSay)}</div>` : ""}`
+      : `<div class="row">${esc(tt("help.offline"))}</div>`;
+    return `<div class="row">${esc(tt("help.walk"))}</div>
+      <div class="row">${esc(tt("help.quests"))}</div>
+      <div class="row">${esc(tt("help.world"))}</div>
+      <div class="row">${esc(tt("help.fight"))}</div>
+      <div class="row">${esc(tt("help.save"))}</div>
+      <button type="button" id="hints-again">${esc(tt("help.again"))}</button>
       ${ask}
-      <div class="row">字符对照</div>
+      <div class="row">${esc(tt("help.glyphs"))}</div>
       ${glyphBlock()}`;
   }
-  if (tab === "图例") {
-    return glyphBlock() + "<div class=\"row\">走路用 W A S D。输入文字时，这些键只打字。</div>";
+  if (tab === "glyphs") {
+    return glyphBlock() + `<div class="row">${esc(tt("legend.walk"))}</div>`;
   }
-  if (tab === "设置") {
-    return `${settingsForm()}
-      <div class="row"><textarea id="again" placeholder="另开一局：再写一段话"></textarea></div>
-      <button type="button" id="again-go">另开一局</button>
-      <button type="button" id="export-save">导出一份给人看</button>
-      <div class="row">存档文件：${esc(view.settings.saveFile)}</div>
-      <div class="row">删档：先关掉正在跑的服务，删掉上面这个文件，再启动，然后刷新网页。</div>
-      <div class="row">导出：先关服务，把上面这个文件复制到别处。上面那个按钮只是给人读的记录，不是存档。</div>
-      <div class="row">导入：先关服务，用备份覆盖上面这个文件，再启动并刷新。</div>
+  if (tab === "settings") {
+    return `${langSwitch()}
+      ${settingsForm()}
+      <div class="row"><textarea id="again" placeholder="${esc(tt("set.againPh"))}"></textarea></div>
+      <button type="button" id="again-go">${esc(tt("set.again"))}</button>
+      <button type="button" id="export-save">${esc(tt("set.export"))}</button>
+      <div class="row">${esc(tt("set.file"))}${esc(view.settings.saveFile)}</div>
+      <div class="row">${esc(tt("set.delete"))}</div>
+      <div class="row">${esc(tt("set.exportHelp"))}</div>
+      <div class="row">${esc(tt("set.import"))}</div>
       <p id="hint">${esc(note)}</p>`;
   }
-  return "<div>W 上，A 左，S 下，D 右。走上一个人就能说话。</div>";
+  return `<div>${esc(tt("map.walk"))}</div>`;
 }
 
 function questBlock(quest: View["quests"][number]): string {
   const main = quest.spine && quest.hereWorld && !quest.done ? " main" : "";
-  const tag = quest.spine && quest.hereWorld ? "主线　" : "";
-  return `<div class="quest-card${main}"><div class="say">${esc(tag)}${esc(quest.status)}　原话：${esc(quest.say)}</div><div>${esc(quest.brief)}</div></div>`;
+  const tag = quest.spine && quest.hereWorld ? tt("quest.main") : "";
+  return `<div class="quest-card${main}"><div class="say">${esc(tag)}${esc(quest.status)} ${esc(tt("quest.said"))}${esc(quest.say)}</div><div>${esc(quest.brief)}</div></div>`;
 }
 
 function settingsForm(): string {
   if (!view) return "";
   const options = models.map((model) => `<option ${model === view?.settings.model ? "selected" : ""}>${esc(model)}</option>`).join("");
-  return `<div class="row">接口地址 <input id="base" value="${esc(view.settings.baseUrl)}"></div>
-    <div class="row">密钥 <input id="key" type="password" placeholder="${view.settings.hasKey ? "已保存，留空则不改" : "还没有"}"></div>
-    <div class="row">模型 <select id="models"><option value="">手写</option>${options}</select> <input id="model" value="${esc(view.settings.model)}"></div>
-    <button type="button" id="save-set">保存</button>
-    <button type="button" id="load-models">读取模型</button>
-    <button type="button" id="try-model">试一下</button>
-    <button type="button" id="clear-key">清除密钥</button>`;
+  return `<div class="row">${esc(tt("set.url"))} <input id="base" value="${esc(view.settings.baseUrl)}"></div>
+    <div class="row">${esc(tt("set.key"))} <input id="key" type="password" placeholder="${esc(view.settings.hasKey ? tt("set.keySaved") : tt("set.keyNone"))}"></div>
+    <div class="row">${esc(tt("set.model"))} <select id="models"><option value="">${esc(tt("set.hand"))}</option>${options}</select> <input id="model" value="${esc(view.settings.model)}"></div>
+    <button type="button" id="save-set">${esc(tt("set.save"))}</button>
+    <button type="button" id="load-models">${esc(tt("set.load"))}</button>
+    <button type="button" id="try-model">${esc(tt("set.test"))}</button>
+    <button type="button" id="clear-key">${esc(tt("set.clear"))}</button>`;
+}
+
+function langSwitch(): string {
+  const current = view?.lang ?? "en";
+  return `<div class="row">${esc(tt("set.lang"))}
+    <button type="button" data-lang="en" class="${current === "en" ? "on" : ""}">${esc(tt("set.en"))}</button>
+    <button type="button" data-lang="zh" class="${current === "zh" ? "on" : ""}">${esc(tt("set.zh"))}</button>
+  </div>`;
+}
+
+function tt(key: string, vars?: Record<string, string | number>): string {
+  return t(view?.lang ?? "en", key, vars);
 }
 
 function bindSettings(): void {
+  document.querySelectorAll<HTMLButtonElement>("[data-lang]").forEach((button) => {
+    button.addEventListener("click", () => {
+      const lang = button.dataset.lang === "zh" ? "zh" : "en";
+      void post("/api/settings", { lang }).then((next) => {
+        view = next;
+        document.documentElement.lang = next.lang;
+        render();
+      });
+    });
+  });
   document.querySelector("#save-set")?.addEventListener("click", () => void saveSettings(false));
   document.querySelector("#clear-key")?.addEventListener("click", () => void saveSettings(true));
   document.querySelector("#load-models")?.addEventListener("click", async () => {
     const response = await fetch("/api/models");
     const data = (await response.json()) as { models?: string[]; error?: string };
     models = data.models ?? [];
-    note = data.error || (models.length ? `读到 ${models.length} 个模型` : "没有模型");
+    note = data.error || (models.length ? tt("set.models", { n: models.length }) : tt("set.noModels"));
     render();
   });
   document.querySelector("#try-model")?.addEventListener("click", async () => {
     const response = await fetch("/api/llm/test", { method: "POST" });
     const data = (await response.json()) as { ok?: boolean; text?: string; error?: string };
-    note = data.ok ? `试过了：${data.text ?? ""}` : data.error || "没连上";
+    note = data.ok ? tt("set.tried", { text: data.text ?? "" }) : data.error || tt("set.offline");
     render();
   });
   document.querySelector("#models")?.addEventListener("change", (event) => {
@@ -483,12 +511,12 @@ function bindPanel(): void {
     const show = () => {
       const rim = cell.dataset.rim as "N" | "S" | "E" | "W" | undefined;
       if (rim) {
-        atlasLine = view?.atlasRim?.notes[rim] || "世界边缘，走出去会到另一处。";
+        atlasLine = view?.atlasRim?.notes[rim] || tt("atlas.rim");
       } else {
         const x = Number(cell.dataset.x);
         const y = Number(cell.dataset.y);
         const found = view?.atlas.find((item) => item.x === x && item.y === y);
-        atlasLine = found?.note || (found ? `${found.name}　${found.here && !found.sighting ? "你正在这里" : found.sighting || "还没去过"}` : "");
+        atlasLine = found?.note || (found ? `${found.name} ${found.here && !found.sighting ? tt("atlas.here") : found.sighting || tt("atlas.unseen")}` : "");
       }
       const line = document.querySelector("#atlas-line");
       if (line) line.textContent = atlasLine;
@@ -577,12 +605,13 @@ async function downloadSave(): Promise<void> {
 
 async function saveSettings(clearKey: boolean): Promise<void> {
   view = await post("/api/settings", {
+    lang: view?.lang ?? "en",
     baseUrl: (document.querySelector("#base") as HTMLInputElement | null)?.value ?? "",
     apiKey: (document.querySelector("#key") as HTMLInputElement | null)?.value ?? "",
     model: (document.querySelector("#model") as HTMLInputElement | null)?.value ?? "",
     clearKey,
   });
-  note = clearKey ? "密钥已清掉" : "已保存";
+  note = clearKey ? tt("set.cleared") : tt("set.saved");
   render();
 }
 

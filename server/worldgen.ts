@@ -1,4 +1,6 @@
-import { SKILLS } from "./skills.ts";
+import { skillText } from "./skills.ts";
+import { currentLang, t } from "./i18n.ts";
+import { shown } from "./shown.ts";
 import { completeJson, completeJsonSoft } from "./llm.ts";
 import { all, get, run } from "./db.ts";
 import {
@@ -15,7 +17,7 @@ import {
   type Biome,
 } from "./mapgen.ts";
 import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
-import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, firstWorldOf, planChains, startSpot } from "./chain.ts";
+import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, firstWorldOf, planChains, rememberStart, startSpot } from "./chain.ts";
 import { BOSS_STATS, effectCost, effectHint, isEffect, LARGE_KIND, NORMAL_KINDS, offlineEffects, type Effect } from "./moves.ts";
 import { fixedRated, packFrom, ratePack, type Rated } from "./tools/balance.ts";
 import { journal, nid, player, quotePrice, shelfFloor, text, worldScaled, type Player } from "./util.ts";
@@ -103,12 +105,12 @@ export async function createWorld(pitch: string, parentNote = ""): Promise<strin
   openJob();
   let worldId = "";
   try {
-    const brief = await step("在写这片地方的调子", () => writeBrief(pitch, parentNote));
-    brief.name = await step("在给世界起名", async () => (await nameBatch(briefContext(pitch, brief), [{ kind: "world", hint: "世界" }]))[0] ?? "");
+    const brief = await step(t("gen.tone"), () => writeBrief(pitch, parentNote));
+    brief.name = await step(t("gen.worldName"), async () => (await nameBatch(briefContext(pitch, brief), [{ kind: "world", hint: t("hint.world") }]))[0] ?? "");
     const heroName = parentNote
       ? ""
-      : await step("在给来人起称呼", async () => (await nameBatch(briefContext(pitch, brief, [brief.name]), [{ kind: "person", hint: "刚到这里的人" }]))[0] ?? "");
-    const laid = await step("在划大地图", async () => {
+      : await step(t("gen.hero"), async () => (await nameBatch(briefContext(pitch, brief, [brief.name]), [{ kind: "person", hint: t("hint.hero") }]))[0] ?? "");
+    const laid = await step(t("gen.map"), async () => {
       const id = nid();
       const rng = mulberry32(hashSeed(id));
       const grid = layBiomes(brief.width, brief.height, rng);
@@ -128,7 +130,7 @@ export async function createWorld(pitch: string, parentNote = ""): Promise<strin
         String(hashSeed(id)),
         parentNote,
         JSON.stringify(brief.palette),
-        heroName.slice(0, 8),
+        heroName.slice(0, 24),
       );
       for (const cell of cells) {
         run(
@@ -141,25 +143,25 @@ export async function createWorld(pitch: string, parentNote = ""): Promise<strin
         );
       }
       planBossHomes(id, cells);
-      assignBossRoles(id, startSpot(id) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0] ?? { x: 0, y: 0, biome: "town" });
+      assignBossRoles(id, rememberStart(id) ?? startSpot(id) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0] ?? { x: 0, y: 0, biome: "town" });
       setAtlas(cells);
       return { worldId: id, cells };
     });
     worldId = laid.worldId;
     const { cells } = laid;
-    await step("在准备东西和数值", async () => {
+    await step(t("gen.items"), async () => {
       await writeItems(worldId, brief, pitch);
       if (!parentNote) await writeTutorialItems(worldId, brief, pitch);
     });
-    await step("在准备稀有的东西", async () => {
+    await step(t("gen.rare"), async () => {
       await mintRare(worldId, "shop");
     });
-    await step("在写招式", () => writeKit(worldId, brief, pitch));
-    await step("在写要办的事", async () => {
+    await step(t("gen.skills"), () => writeKit(worldId, brief, pitch));
+    await step(t("gen.quests"), async () => {
       await writeThreads(worldId, cells, parentNote, brief, pitch);
       await planChains(worldId, cells, brief, pitch, parentNote);
     });
-    await step("在放钥匙和锁", async () => {
+    await step(t("gen.keys"), async () => {
       planKeys(worldId, cells);
     });
     run("UPDATE worlds SET ready = 1 WHERE id = ?", worldId);
@@ -231,7 +233,7 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
     setPalette(paletteFromJson(stored?.palette_json));
     setAtlas(all<{ x: number; y: number; biome: string }>("SELECT x, y, biome FROM regions WHERE world_id = ? ORDER BY y, x", worldId));
     await ensureWorldReady(world);
-    await step("在给这一格起名", () => nameRegion(world, region));
+    await step(t("gen.regionName"), () => nameRegion(world, region));
     const near = all<{ sighting: string }>(
       `SELECT sighting FROM regions
        WHERE world_id = ? AND sighting != '' AND abs(x - ?) + abs(y - ?) BETWEEN 1 AND 2`,
@@ -252,14 +254,14 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
       props: Math.min(raw.props, cap),
       monsters: region.biome === "town" ? 0 : Math.min(Math.max(raw.monsters, starter ? 1 : 0), Math.max(cap, starter ? 1 : 1)),
     };
-    const people = await step("在给这一格安排人", () => writePeople(world, region, counts.npcs, near.map((row) => row.sighting)));
-    const props = await step("在安排能用的东西", () => writeProps(world, region, counts.props));
+    const people = await step(t("gen.people"), () => writePeople(world, region, counts.npcs, near.map((row) => row.sighting)));
+    const props = await step(t("gen.props"), () => writeProps(world, region, counts.props));
     if (region.biome !== "town" || region.boss_home) {
-      await step("在写怪物的种类", () => ensureKindsFor(world));
+      await step(t("gen.kinds"), () => ensureKindsFor(world));
     }
-    const regular = region.biome === "town" ? [] : await step("在安排怪物", () => writeMonsters(world, region, counts.monsters));
-    const bosses = region.boss_home ? await step("在安排最难对付的", () => writeBoss(world, region)) : [];
-    await step("在把这一格铺好", async () => {
+    const regular = region.biome === "town" ? [] : await step(t("gen.mobs"), () => writeMonsters(world, region, counts.monsters));
+    const bosses = region.boss_home ? await step(t("gen.boss"), () => writeBoss(world, region)) : [];
+    await step(t("gen.lay"), async () => {
       layDown(world, region, tiles, spots, people, props, [...regular, ...bosses]);
       bindDestSteps(worldId, region);
       await forceReserved(world, region, tiles);
@@ -382,7 +384,7 @@ export async function placePlayer(worldId: string, who: Player | undefined): Pro
 }
 
 async function openArriveLine(worldId: string): Promise<string> {
-  const fallback = "你站在一条能通往边缘的路上。";
+  const fallback = t("arrive.new");
   const row = get<{ name: string; pitch: string; tone: string }>(
     "SELECT name, pitch, tone FROM worlds WHERE id = ?",
     worldId,
@@ -392,26 +394,32 @@ async function openArriveLine(worldId: string): Promise<string> {
     worldId,
   );
   const data = await completeJsonSoft(
-    "用旁白写一句短话，说明玩家刚站在这片地方的起点、还能往外走。要贴合调子。不要发东西，不要新编人名。可以沿用已有地名。只返回 JSON：{\"line\":\"\"}。",
-    `世界：${row?.name || ""}\n开局话：${row?.pitch || ""}\n调子：${row?.tone || ""}\n起点城镇：${town?.name || ""}\n底稿：${fallback}`,
+    currentLang() === "en"
+      ? "Write one short narrator line that the player has just stood at the start of this land and can still walk outward. Fit the tone. Do not give items or invent names. Existing place names may be reused. Write in English. Return only JSON: {\"line\":\"\"}."
+      : "用旁白写一句短话，说明玩家刚站在这片地方的起点、还能往外走。要贴合调子。不要发东西，不要新编人名。可以沿用已有地名。只返回 JSON：{\"line\":\"\"}。",
+    currentLang() === "en"
+      ? `World: ${row?.name || ""}\nOpening: ${row?.pitch || ""}\nTone: ${row?.tone || ""}\nStarting town: ${town?.name || ""}\nDraft: ${fallback}`
+      : `世界：${row?.name || ""}\n开局话：${row?.pitch || ""}\n调子：${row?.tone || ""}\n起点城镇：${town?.name || ""}\n底稿：${fallback}`,
   );
   const line = data && typeof data === "object" ? text((data as { line?: unknown }).line, "") : "";
-  if (!line || /给你|获得|新任务|任务完成/.test(line)) return fallback;
+  if (!line || /给你|获得|新任务|任务完成|give you|quest complete/i.test(line)) return fallback;
   return line.slice(0, 80);
 }
 
 async function writeBrief(pitch: string, parentNote: string): Promise<Brief> {
   const fallback: Brief = {
     name: "",
-    tone: pitch.trim() || "安静、具体、略带尘土。",
-    truths: ["路是连着的", "城镇里没有怪物", "钥匙只开一把锁"],
-    taboos: ["不要凭空送出背包里没有的东西", "不要宣布任务已经完成"],
+    tone: pitch.trim() || t("tone.default"),
+    truths: [t("truth.roads"), t("truth.towns"), t("truth.keys")],
+    taboos: [t("taboo.give"), t("taboo.done")],
     width: 10,
     height: 8,
     palette: settlePalette(null),
   };
   const data = await completeJson(
-    "根据玩家的一段话写世界简介。只返回 JSON：tone, truths(字符串数组), taboos(字符串数组), width, height, colors。宽高在 8 到 24。colors 里只要 paper、ink、muted、quest、shop、foe 六个 #rrggbb。纸是页面底色，墨是正文，淡色给路和雾，事给有任务的字，铺给商人，敌给怪物。颜色跟着这段话的调子，墨和纸必须明显分开，任务色、商人色、怪物色也要和墨色以及彼此分开。不要起地名或人名，不要写坐标。",
+    currentLang() === "en"
+      ? "Write a world brief from the player's lines. Return only JSON: tone, truths (string array), taboos (string array), width, height, colors. Width and height are 8 to 24. colors needs paper, ink, muted, quest, shop, foe as #rrggbb. Paper is the page, ink is body text, muted is roads and fog, quest marks business, shop marks merchants, foe marks monsters. Colors follow the tone; ink and paper must clearly differ, and quest, shop, and foe must differ from ink and from each other. Do not invent place or person names, and do not write coordinates. Write tone, truths, and taboos in English."
+      : "根据玩家的一段话写世界简介。只返回 JSON：tone, truths(字符串数组), taboos(字符串数组), width, height, colors。宽高在 8 到 24。colors 里只要 paper、ink、muted、quest、shop、foe 六个 #rrggbb。纸是页面底色，墨是正文，淡色给路和雾，事给有任务的字，铺给商人，敌给怪物。颜色跟着这段话的调子，墨和纸必须明显分开，任务色、商人色、怪物色也要和墨色以及彼此分开。不要起地名或人名，不要写坐标。",
     `${pitch}\n${parentNote}`,
   );
   if (!data || typeof data !== "object") {
@@ -435,7 +443,7 @@ async function writeBrief(pitch: string, parentNote: string): Promise<Brief> {
 async function nameRegion(world: WorldRow, region: RegionRow): Promise<void> {
   if (region.name) return;
   const names = await nameBatch(worldContext(world, [world.name]), [{ kind: "region", hint: region.biome }]);
-  region.name = (names[0] || "").slice(0, 12);
+  region.name = (names[0] || "").slice(0, 32);
   run("UPDATE regions SET name = ? WHERE id = ?", region.name, region.id);
 }
 
@@ -457,7 +465,7 @@ async function nameSome(worldId: string, cells: Cell[], brief: Brief, pitch: str
     pending.map((cell) => ({ kind: "region" as const, hint: cell.biome })),
   );
   pending.forEach((cell, offset) => {
-    const name = (names[offset] || "").slice(0, 12);
+    const name = (names[offset] || "").slice(0, 32);
     run("UPDATE regions SET name = ? WHERE world_id = ? AND x = ? AND y = ?", name, worldId, cell.x, cell.y);
   });
 }
@@ -467,19 +475,19 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
   run("UPDATE worlds SET balance_json = ? WHERE id = ?", JSON.stringify(pack), worldId);
   // 这里只给种类，名字交给起名工具。大约十来件，够商店、钥匙和任务用。
   const slots = [
-    { kind: "key", hint: "钥匙" },
-    { kind: "key", hint: "另一把钥匙" },
-    { kind: "key", hint: "打开最终那间屋子的钥匙" },
-    { kind: "weapon", hint: "武器" },
-    { kind: "weapon", hint: "另一件武器" },
-    { kind: "food", hint: "食物" },
-    { kind: "food", hint: "另一样能吃的" },
-    { kind: "trade", hint: "可以买卖的东西" },
-    { kind: "trade", hint: "可以买卖的东西" },
-    { kind: "trade", hint: "可以买卖的东西" },
-    { kind: "trade", hint: "可以买卖的东西" },
-    { kind: "armor", hint: "防具" },
-    { kind: "trinket", hint: "戴在身上的一件" },
+    { kind: "key", hint: t("hint.key") },
+    { kind: "key", hint: t("hint.key2") },
+    { kind: "key", hint: t("hint.keyFinal") },
+    { kind: "weapon", hint: t("hint.weapon") },
+    { kind: "weapon", hint: t("hint.weapon2") },
+    { kind: "food", hint: t("hint.food") },
+    { kind: "food", hint: t("hint.food2") },
+    { kind: "trade", hint: t("hint.trade") },
+    { kind: "trade", hint: t("hint.trade") },
+    { kind: "trade", hint: t("hint.trade") },
+    { kind: "trade", hint: t("hint.trade") },
+    { kind: "armor", hint: t("hint.armor") },
+    { kind: "trinket", hint: t("hint.trinket") },
   ];
   const names = await nameBatch(
     briefContext(pitch, brief),
@@ -489,7 +497,7 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
   let foodCount = 0;
   const seed = hashSeed(worldId);
   slots.forEach((slot, index) => {
-    const name = (names[index] || "").slice(0, 16);
+    const name = (names[index] || "").slice(0, 32);
     if (!name) return;
     const id = nid();
     let power = 0;
@@ -530,10 +538,10 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
 
 async function writeTutorialItems(worldId: string, brief: Brief, pitch: string): Promise<void> {
   const names = await nameBatch(briefContext(pitch, brief), [
-    { kind: "item", hint: "村里商人卖的便宜货" },
-    { kind: "item", hint: "普通武器" },
-    { kind: "item", hint: "普通防具" },
-    { kind: "item", hint: "普通佩戴物" },
+    { kind: "item", hint: t("hint.cheap") },
+    { kind: "item", hint: t("hint.plainWeapon") },
+    { kind: "item", hint: t("hint.plainArmor") },
+    { kind: "item", hint: t("hint.plainTrinket") },
   ]);
   const rows = [
     { name: names[0], kind: "trade", note: "tutorial-buy", price: 24, power: 0, durability: 0 },
@@ -542,7 +550,7 @@ async function writeTutorialItems(worldId: string, brief: Brief, pitch: string):
     { name: names[3], kind: "trinket", note: "tutorial-kit", price: 0, power: 0, durability: 16 },
   ];
   for (const row of rows) {
-    const name = (row.name || "").slice(0, 16);
+    const name = (row.name || "").slice(0, 32);
     if (!name) continue;
     run(
       "INSERT INTO items (id, world_id, name, kind, note, power, durability, price) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
@@ -613,25 +621,25 @@ async function writeThreads(worldId: string, cells: Cell[], parentNote: string, 
   const visitName = regionName(worldId, visit.x, visit.y);
   const killName = regionName(worldId, kill.x, kill.y);
   const planned = [
-    { template: "visit", line: `去看看${visitName}`, x: visit.x, y: visit.y, item: "", target: nid(), name: "", personName: "", personHint: `${visitName}里等你去看的人` },
-    { template: "kill", line: `清一清${killName}`, x: kill.x, y: kill.y, item: "", target: "", name: killName, personName: "", personHint: "" },
-    { template: "talk", line: "把一句话带到", x: talk.x, y: talk.y, item: "", target: nid(), name: "", personName: "", personHint: `${regionName(worldId, talk.x, talk.y)}里等这句话的人` },
+    { template: "visit", line: t("hint.visit", { place: visitName }), x: visit.x, y: visit.y, item: "", target: nid(), name: "", personName: "", personHint: t("hint.waiter", { place: visitName }) },
+    { template: "kill", line: t("hint.kill", { place: killName }), x: kill.x, y: kill.y, item: "", target: "", name: killName, personName: "", personHint: "" },
+    { template: "talk", line: t("hint.talk"), x: talk.x, y: talk.y, item: "", target: nid(), name: "", personName: "", personHint: t("hint.talkWait", { place: regionName(worldId, talk.x, talk.y) }) },
     {
       template: "deliver",
-      line: item?.name ? `把${item.name}送去` : "",
+      line: item?.name ? t("hint.deliver", { item: shown("items", item.id) || item.name }) : "",
       x: deliver.x,
       y: deliver.y,
       item: item?.id ?? "",
       target: item ? nid() : "",
       name: item?.name ?? "",
       personName: "",
-      personHint: `${regionName(worldId, deliver.x, deliver.y)}里收东西的人`,
+      personHint: t("hint.receiver", { place: regionName(worldId, deliver.x, deliver.y) }),
     },
   ];
   const pending = parentNote
     .split("\n")
-    .filter((line) => line.startsWith("未了："))
-    .map((line) => line.slice(3).trim())
+    .filter((line) => line.startsWith("未了：") || line.startsWith("Unfinished:"))
+    .map((line) => line.replace(/^(未了：|Unfinished:\s*)/, "").trim())
     .filter(Boolean);
   if (pending[0] && towns[1]) {
     planned.push({
@@ -643,7 +651,7 @@ async function writeThreads(worldId: string, cells: Cell[], parentNote: string, 
       target: nid(),
       name: "",
       personName: "",
-      personHint: "从另一处过来、和旧事有关的人",
+      personHint: t("hint.fromElse"),
     });
   }
   const waiters = planned.filter((row) => row.personHint);
@@ -714,7 +722,7 @@ async function writeSettlementThreads(
       const kind = index % 2 === 0 ? "visit" : at.biome === "town" ? "talk" : "kill";
       drafts.push({
         template: kind,
-        line: kind === "kill" ? `清一清${regionName(worldId, at.x, at.y)}` : `去看看${regionName(worldId, at.x, at.y)}`,
+        line: kind === "kill" ? t("hint.kill", { place: regionName(worldId, at.x, at.y) }) : t("hint.visit", { place: regionName(worldId, at.x, at.y) }),
         giverX: home.x,
         giverY: home.y,
         x: at.x,
@@ -723,7 +731,7 @@ async function writeSettlementThreads(
         target: kind === "visit" || kind === "talk" ? nid() : "",
         name: "",
         personName: "",
-        personHint: kind === "kill" ? "" : `${regionName(worldId, at.x, at.y)}里要找的人`,
+        personHint: kind === "kill" ? "" : t("hint.seek", { place: regionName(worldId, at.x, at.y) }),
         after: 0,
       });
     }
@@ -732,7 +740,7 @@ async function writeSettlementThreads(
       const at = near[index % Math.max(1, near.length)] ?? home;
       drafts.push({
         template: trade && index === 0 ? "deliver" : "visit",
-        line: (brief.truths[index % Math.max(1, brief.truths.length)] || "主线过后还有事").slice(0, 40),
+        line: (brief.truths[index % Math.max(1, brief.truths.length)] || t("hint.afterMain")).slice(0, 40),
         giverX: home.x,
         giverY: home.y,
         x: at.x,
@@ -741,7 +749,7 @@ async function writeSettlementThreads(
         target: nid(),
         name: trade?.name ?? "",
         personName: "",
-        personHint: `${regionName(worldId, at.x, at.y)}里还记着这件事的人`,
+        personHint: t("hint.remember", { place: regionName(worldId, at.x, at.y) }),
         after: 1,
       });
     }
@@ -835,7 +843,7 @@ async function planBonds(worldId: string, cells: Cell[], brief: Brief, pitch: st
         bId,
         worldId,
         bName,
-        `${aName}把这看作${draft.bond}。`.slice(0, 80),
+        t("bond.note", { name: aName, bond: draft.bond }).slice(0, 80),
         relationsJson([{ id: aId, of: "npc", bond: draft.bond, cares: false, theirCare: draft.cares }]),
       );
     }
@@ -870,13 +878,19 @@ async function writePeople(world: WorldRow, region: RegionRow, count: number, ne
   );
   const names = await nameGaps(
     worldContext(world, [...known.map((row) => row.name), region.name]),
-    Array.from({ length: need }, (_, index) => ({ kind: "person" as const, hint: forced[index]?.role || `${region.name}的居民` })),
+    Array.from({ length: need }, (_, index) => ({ kind: "person" as const, hint: forced[index]?.role || t("hint.resident", { place: region.name }) })),
     Array.from({ length: need }, (_, index) => forced[index]?.name || ""),
   );
-  const bias = player()?.open_skill ? `\n可以偏向：${player()?.open_skill}` : "";
+  const bias = player()?.open_skill
+    ? currentLang() === "en"
+      ? `\nMay lean toward: ${player()?.open_skill}`
+      : `\n可以偏向：${player()?.open_skill}`
+    : "";
   const data = await completeJson(
-    SKILLS.npc,
-    `调子：${world.tone}\n地点：${region.name}（${region.biome}）\n人数：${need}\n名字按顺序使用，不要改名：${names.join("、")}\n附近见闻：${near.join("；") || "没有"}\n不要再用这些名字：${known.map((row) => row.name).join("、") || "无"}${bias}`,
+    skillText("npc", currentLang()),
+    currentLang() === "en"
+      ? `Tone: ${world.tone}\nPlace: ${region.name} (${region.biome})\nCount: ${need}\nUse names in order, do not rename: ${names.join(", ")}\nNearby sightings: ${near.join("; ") || "none"}\nDo not reuse these names: ${known.map((row) => row.name).join(", ") || "none"}${bias}`
+      : `调子：${world.tone}\n地点：${region.name}（${region.biome}）\n人数：${need}\n名字按顺序使用，不要改名：${names.join("、")}\n附近见闻：${near.join("；") || "没有"}\n不要再用这些名字：${known.map((row) => row.name).join("、") || "无"}${bias}`,
   );
   const incoming = arrayOf(data, "npcs");
   const people: Person[] = [];
@@ -884,15 +898,15 @@ async function writePeople(world: WorldRow, region: RegionRow, count: number, ne
     const preset = forced[index];
     const row = (incoming[index] ?? {}) as Record<string, unknown>;
     const rules = Array.isArray(row.rules) ? row.rules : [];
-    const name = (names[index] || "").slice(0, 16);
+    const name = (names[index] || "").slice(0, 32);
     if (!name) continue;
     people.push({
       id: preset?.id || nid(),
       name,
-      role: text(row.role, preset?.role || "").slice(0, 16),
-      voice: text(row.voice, "说话短，带具体的事").slice(0, 80),
-      cares: text(row.cares, preset?.cares || "眼前的日子").slice(0, 80),
-      never: text(row.never, "不承认没发生的事").slice(0, 80),
+      role: text(row.role, preset?.role || "").slice(0, 32),
+      voice: text(row.voice, t("npc.voice")).slice(0, 80),
+      cares: text(row.cares, preset?.cares || t("npc.cares")).slice(0, 80),
+      never: text(row.never, t("npc.never")).slice(0, 80),
       publicLine: text(row.publicLine, preset?.publicLine || "").slice(0, 40),
       shop: Boolean(row.shop),
       form: preset?.form || "person",
@@ -920,16 +934,23 @@ async function writePeople(world: WorldRow, region: RegionRow, count: number, ne
 const AGES = ["少年", "青年", "中年", "年老"];
 
 function sexOf(value: unknown): string {
-  const sex = text(value, "");
-  if (sex === "男" || sex === "女") return sex;
-  if (sex.includes("女")) return "女";
-  if (sex.includes("男")) return "男";
+  const sex = text(value, "").toLowerCase();
+  if (sex === "男" || sex === "女") return text(value, "");
+  if (sex.includes("女") || sex === "female" || sex === "woman" || sex === "f") return "女";
+  if (sex.includes("男") || sex === "male" || sex === "man" || sex === "m") return "男";
   return "";
 }
 
 function ageOf(value: unknown): string {
   const age = text(value, "");
-  return AGES.find((band) => age.includes(band)) ?? "";
+  const hit = AGES.find((band) => age.includes(band));
+  if (hit) return hit;
+  const low = age.toLowerCase();
+  if (low.includes("youth") || low.includes("teen")) return "少年";
+  if (low.includes("young")) return "青年";
+  if (low.includes("middle")) return "中年";
+  if (low.includes("old") || low.includes("elder")) return "年老";
+  return "";
 }
 
 function offlineBody(id: string): { sex: string; age: string } {
@@ -941,8 +962,12 @@ async function fillLooks(world: WorldRow, people: Person[]): Promise<void> {
   const missing = people.filter((person) => !person.sex || !person.age || (person.mark && !person.look.includes(person.mark)));
   if (missing.length) {
     const data = await completeJson(
-      "不要起名。给每个人写 sex（男或女）、age（少年、青年、中年、年老之一）、look（一两句能看见的外貌，不要写心理）。若给了共同特征，look 里必须带上它。只返回 JSON：{\"people\":[{\"sex\":\"\",\"age\":\"\",\"look\":\"\"}]}。人数和顺序一致。",
-      `${people.map((person) => `${person.name} 共同特征：${person.mark || "无"}`).join("\n")}\n调子：${world.tone}`,
+      currentLang() === "en"
+        ? "Do not invent names. For each person write sex (male or female), age (youth, young, middle, or old), and look (one or two visible traits, no inner thoughts). If a shared mark is given, look must include it. Write in English. Return only JSON: {\"people\":[{\"sex\":\"\",\"age\":\"\",\"look\":\"\"}]}. Count and order must match."
+        : "不要起名。给每个人写 sex（男或女）、age（少年、青年、中年、年老之一）、look（一两句能看见的外貌，不要写心理）。若给了共同特征，look 里必须带上它。只返回 JSON：{\"people\":[{\"sex\":\"\",\"age\":\"\",\"look\":\"\"}]}。人数和顺序一致。",
+      currentLang() === "en"
+        ? `${people.map((person) => `${person.name} shared mark: ${person.mark || "none"}`).join("\n")}\nTone: ${world.tone}`
+        : `${people.map((person) => `${person.name} 共同特征：${person.mark || "无"}`).join("\n")}\n调子：${world.tone}`,
     );
     const rows = arrayOf(data, "people");
     if (rows.length) {
@@ -959,7 +984,7 @@ async function fillLooks(world: WorldRow, people: Person[]): Promise<void> {
     const body = offlineBody(person.id);
     if (!person.sex) person.sex = body.sex;
     if (!person.age) person.age = body.age;
-    if (person.mark && person.look && !person.look.includes(person.mark)) person.look = `${person.look}，${person.mark}`.slice(0, 40);
+    if (person.mark && person.look && !person.look.includes(person.mark)) person.look = `${person.look}${currentLang() === "en" ? ", " : "，"}${person.mark}`.slice(0, 40);
     else if (person.mark && !person.look) person.look = person.mark;
   }
 }
@@ -977,22 +1002,28 @@ async function writeProps(world: WorldRow, region: RegionRow, _count: number): P
   if (locks.length) {
     const named = await nameBatch(
       worldContext(world, [region.name]),
-      locks.map((lock) => ({ kind: "prop" as const, hint: `锁，钥匙用物品表里的${lock.name}` })),
+      locks.map((lock) => ({ kind: "prop" as const, hint: t("hint.lock", { name: shown("items", lock.item_id) || lock.name }) })),
     );
-    const bias = player()?.open_skill ? `\n可以偏向：${player()?.open_skill}` : "";
+    const bias = player()?.open_skill
+      ? currentLang() === "en"
+        ? `\nMay lean toward: ${player()?.open_skill}`
+        : `\n可以偏向：${player()?.open_skill}`
+      : "";
     const data = await completeJson(
-      SKILLS.prop,
-      `调子：${world.tone}\n地点：${region.name}\n名字按顺序使用，不要改名：${named.join("、")}\n若有锁，钥匙的名字是：${locks.map((lock) => lock.name).join("、")}${bias}`,
+      skillText("prop", currentLang()),
+      currentLang() === "en"
+        ? `Tone: ${world.tone}\nPlace: ${region.name}\nUse names in order, do not rename: ${named.join(", ")}\nIf there is a lock, the key name is: ${locks.map((lock) => shown("items", lock.item_id) || lock.name).join(", ")}${bias}`
+        : `调子：${world.tone}\n地点：${region.name}\n名字按顺序使用，不要改名：${named.join("、")}\n若有锁，钥匙的名字是：${locks.map((lock) => lock.name).join("、")}${bias}`,
     );
     const incoming = arrayOf(data, "props");
     for (let index = 0; index < locks.length; index += 1) {
       const lock = locks[index];
       const row = (incoming[index] ?? {}) as Record<string, unknown>;
-      const name = (named[index] || "").slice(0, 16);
+      const name = (named[index] || "").slice(0, 32);
       if (!name || !lock) continue;
       props.push({
         name,
-        reply: text(row.reply, `锁着。缺的是${lock.name}。`).slice(0, 80),
+        reply: text(row.reply, t("log.lockNeed", { name: shown("items", lock.item_id) || lock.name })).slice(0, 80),
         locked: true,
         keyItem: lock.item_id,
         keyName: lock.name,
@@ -1073,7 +1104,7 @@ function layDown(world: WorldRow, region: RegionRow, tiles: string[][], spots: A
     if (person.link) {
       if (person.link.cares) addRule(person.id, "enemy_of", person.link.id, "angry", speak(person.link.wronged, person.link.name));
       const other = get<{ id: string }>("SELECT id FROM npcs WHERE id = ?", person.link.id);
-      if (other) remember(person.link.id, `${person.name}把我当成${person.link.bond}。`);
+      if (other) remember(person.link.id, t("bond.treats", { name: person.name, bond: person.link.bond }));
     }
     for (const rule of person.rules) {
       const ref = resolveRef(world.id, rule.ref);
@@ -1094,8 +1125,8 @@ function layDown(world: WorldRow, region: RegionRow, tiles: string[][], spots: A
       prop.name,
       prop.reply,
       JSON.stringify([prop.reply]),
-      JSON.stringify(prop.locked ? [`锁着。缺的是${prop.keyName}。`] : []),
-      JSON.stringify(prop.locked ? ["锁开了。"] : []),
+      JSON.stringify(prop.locked ? [t("log.lockNeed", { name: prop.keyName })] : []),
+      JSON.stringify(prop.locked ? [t("log.unlocked")] : []),
       prop.locked ? "locked" : "normal",
       prop.keyItem || null,
       prop.itemId || null,
@@ -1200,14 +1231,14 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
   );
   const lockNames = await nameBatch(
     worldContext(world, [region.name]),
-    missingLocks.map((lock) => ({ kind: "prop" as const, hint: `锁，钥匙用物品表里的${lock.name}` })),
+    missingLocks.map((lock) => ({ kind: "prop" as const, hint: t("hint.lock", { name: shown("items", lock.item_id) || lock.name }) })),
   );
   missingLocks.forEach((lock, index) => {
     const name = lockNames[index] || "";
     if (!name) return;
     const spot = take();
     if (!spot) return;
-    const fact = `锁着。缺的是${lock.name}。`;
+    const fact = t("log.lockNeed", { name: shown("items", lock.item_id) || lock.name });
     run(
       `INSERT INTO props (id, region_id, x, y, name, fact, replies, locked_replies, open_replies, layer, key_item_id, opens_obstacle)
        VALUES (?, ?, ?, ?, ?, ?, '[]', ?, '[]', 'locked', ?, 1)`,
@@ -1233,7 +1264,7 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
   );
   const keeperNames = await nameBatch(
     worldContext(world, [region.name]),
-    missingKeys.map((key) => ({ kind: "monster" as const, hint: `会掉物品表里的${key.name}` })),
+    missingKeys.map((key) => ({ kind: "monster" as const, hint: t("hint.drop", { name: shown("items", key.item_id) || key.name }) })),
   );
   missingKeys.forEach((key, index) => {
     const name = keeperNames[index] || "";
@@ -1246,12 +1277,13 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
     );
     run(
       `INSERT INTO monsters (id, region_id, x, y, name, verb, hp, max_hp, dmg, gold_min, gold_max, loot_item_id, respawn_steps, kind_id)
-       VALUES (?, ?, ?, ?, ?, '扑', ?, ?, ?, ?, ?, ?, 36, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 36, ?)`,
       nid(),
       region.id,
       spot[0],
       spot[1],
       name,
+      "扑",
       kind?.hp ?? NORMAL_KINDS[0].hp,
       kind?.hp ?? NORMAL_KINDS[0].hp,
       kind?.dmg ?? NORMAL_KINDS[0].dmg,
@@ -1272,8 +1304,8 @@ async function ensureRest(world: WorldRow, region: RegionRow, tiles: string[][])
   const exists = get<{ id: string }>("SELECT id FROM props WHERE region_id = ? AND heals = 1 LIMIT 1", region.id);
   if (exists) return;
   const named = async () => {
-    const names = await nameBatch(worldContext(world, [region.name]), [{ kind: "prop", hint: "能在这里把体力一次补满的地方" }]);
-    return (names[0] || "").slice(0, 16);
+    const names = await nameBatch(worldContext(world, [region.name]), [{ kind: "prop", hint: t("hint.heal") }]);
+    return (names[0] || "").slice(0, 32);
   };
   let name = await named();
   if (!name) name = await named();
@@ -1288,7 +1320,7 @@ async function ensureRest(world: WorldRow, region: RegionRow, tiles: string[][])
   const open = (cells: Array<[number, number]>) => cells.find((cell) => !used.has(`${cell[0]},${cell[1]}`) && tiles[cell[1]]?.[cell[0]] !== "+");
   const spot = open(sideSpots(tiles)) ?? open(tiles.flatMap((row, y) => [...row].map((_, x) => [x, y] as [number, number])));
   if (!spot) return;
-  const reply = `${name}让你的体力回来了。`;
+  const reply = t("heal.reply", { name });
   run(
     `INSERT INTO props (id, region_id, x, y, name, fact, replies, layer, heals)
      VALUES (?, ?, ?, ?, ?, ?, ?, 'normal', 1)`,
@@ -1308,8 +1340,8 @@ async function placeFinalLock(world: WorldRow, region: RegionRow, tiles: string[
   if (!keyId || !key?.name) return;
   const exists = get<{ id: string }>("SELECT id FROM props WHERE region_id = ? AND key_item_id = ? LIMIT 1", region.id, keyId);
   if (exists) return;
-  const names = await nameBatch(worldContext(world, [region.name, key.name]), [{ kind: "prop", hint: `锁，钥匙用物品表里的${key.name}` }]);
-  const name = (names[0] || "").slice(0, 16);
+  const names = await nameBatch(worldContext(world, [region.name, key.name]), [{ kind: "prop", hint: t("hint.lock", { name: shown("items", keyId) || key.name }) }]);
+  const name = (names[0] || "").slice(0, 32);
   if (!name) return;
   const used = new Set(
     [
@@ -1325,7 +1357,7 @@ async function placeFinalLock(world: WorldRow, region: RegionRow, tiles: string[
   const open = (cells: Array<[number, number]>) => cells.find((cell) => !used.has(`${cell[0]},${cell[1]}`) && tiles[cell[1]]?.[cell[0]] !== "+");
   const spot = open(near) ?? open(sideSpots(tiles));
   if (!spot) return;
-  const fact = `锁着。缺的是${key.name}。`;
+  const fact = t("log.lockNeed", { name: shown("items", keyId) || key.name });
   run(
     `INSERT INTO props (id, region_id, x, y, name, fact, replies, locked_replies, open_replies, layer, key_item_id, opens_obstacle)
      VALUES (?, ?, ?, ?, ?, ?, '[]', ?, '[]', 'locked', ?, 1)`,
@@ -1388,8 +1420,8 @@ function farthest(pool: Cell[], home: Cell, picked: Cell[], count: number): Cell
 }
 
 async function writeBoss(world: WorldRow, region: RegionRow): Promise<Mob[]> {
-  const named = await nameBatch(worldContext(world, [region.name]), [{ kind: "monster", hint: "这一带最难对付的" }]);
-  const name = (named[0] || "").slice(0, 16);
+  const named = await nameBatch(worldContext(world, [region.name]), [{ kind: "monster", hint: t("hint.boss") }]);
+  const name = (named[0] || "").slice(0, 32);
   if (!name) return [];
   const pack = ratedOf(world.id);
   const effects = await askEffects(world.pitch, world.tone, hashSeed(`${region.id}:boss`), 2);
@@ -1501,7 +1533,7 @@ function offerQuests(worldId: string, region: RegionRow): void {
     if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
     run("UPDATE threads SET used = 1 WHERE id = ?", thread.id);
     offered += 1;
-    if (giver.name) journal(`${giver.name}有事想拜托你。`, player()?.steps ?? 0);
+    if (giver.name) journal(t("log.ask", { name: shown("npcs", giver.id) || giver.name }), player()?.steps ?? 0);
   }
 }
 
@@ -1514,7 +1546,7 @@ async function ensureWorldReady(world: WorldRow): Promise<void> {
     world.id,
   );
   const brief = briefFromWorld(world);
-  await step("在写人和人的关系", () => planBonds(world.id, cells, brief, world.pitch));
+  await step(t("gen.bonds"), () => planBonds(world.id, cells, brief, world.pitch));
   world.kin_json = get<{ kin_json: string }>("SELECT kin_json FROM worlds WHERE id = ?", world.id)?.kin_json ?? "";
   plantDeferredBonds(world);
 }
@@ -1620,8 +1652,8 @@ async function designateGuide(world: WorldRow, region: RegionRow, tiles: string[
     region.id,
   );
   if (!npc) {
-    const names = await nameBatch(worldContext(world, [region.name, world.name]), [{ kind: "person", hint: `${region.name}里等着说话的人` }]);
-    const name = (names[0] || "").slice(0, 16);
+    const names = await nameBatch(worldContext(world, [region.name, world.name]), [{ kind: "person", hint: t("hint.guideWait", { place: region.name }) }]);
+    const name = (names[0] || "").slice(0, 32);
     if (!name) return;
     const spots = sideSpots(tiles);
     const used = new Set(
@@ -1635,12 +1667,16 @@ async function designateGuide(world: WorldRow, region: RegionRow, tiles: string[
     const id = nid();
     run(
       `INSERT INTO npcs (id, region_id, x, y, name, role, voice, cares, never, public_line, shop, stock, sex, age, look)
-       VALUES (?, ?, ?, ?, ?, '引路的人', '说话短，带具体的事', '眼前的日子', '不承认没发生的事', '', 0, '[]', ?, ?, '')`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, '[]', ?, ?, '')`,
       id,
       region.id,
       spot[0],
       spot[1],
       name,
+      t("npc.guide"),
+      t("npc.voice"),
+      t("npc.cares"),
+      t("npc.never"),
       offlineBody(id).sex,
       offlineBody(id).age,
     );
@@ -1788,9 +1824,9 @@ function person(id: string, name: string, publicLine: string, link?: Tie, role =
     id,
     name,
     role,
-    voice: "说话短",
-    cares: link?.bond || "眼前的日子",
-    never: "不承认没发生的事",
+    voice: t("npc.voice"),
+    cares: link?.bond || t("npc.cares"),
+    never: t("npc.never"),
     publicLine,
     shop: false,
     form,
@@ -1835,7 +1871,7 @@ function thingsAt(raw: string, region: RegionRow): Array<{ name: string; reply: 
     .map((bond) => ({
       itemId: bond.b.id,
       name: bond.b.name,
-      reply: `${bond.a.name}把这看作${bond.bond}。`.slice(0, 80),
+      reply: t("bond.note", { name: bond.a.name, bond: bond.bond }).slice(0, 80),
     }));
 }
 
@@ -1943,7 +1979,7 @@ function worldContext(world: WorldRow, avoid: string[] = []): NameContext {
 }
 
 function regionName(worldId: string, x: number, y: number): string {
-  return get<{ name: string }>("SELECT name FROM regions WHERE world_id = ? AND x = ? AND y = ?", worldId, x, y)?.name || "那里";
+  return get<{ name: string }>("SELECT name FROM regions WHERE world_id = ? AND x = ? AND y = ?", worldId, x, y)?.name || t("brief.there");
 }
 
 function regionIdAt(worldId: string, x: number, y: number): string {
@@ -2060,17 +2096,17 @@ async function ensureKinds(worldId: string, brief: Brief, pitch: string): Promis
   const seeded = offlineEffects(hashSeed(`${worldId}:large`), 1)[0] ?? "heavy";
   const largeEffect = isEffect(priorLarge?.skill_effect ?? "") ? (priorLarge?.skill_effect as Effect) : ((await askEffects(pitch, brief.tone, hashSeed(`${worldId}:large`), 1))[0] ?? seeded);
   const names = await nameBatch(briefContext(pitch, brief), [
-    { kind: "monster", hint: "这一带常见的、会挡路的" },
-    { kind: "monster", hint: "另一种常见的、会挡路的" },
-    { kind: "monster", hint: "第三种常见的、会挡路的" },
-    { kind: "monster", hint: "比常见的更大、更难对付的" },
+    { kind: "monster", hint: t("hint.mob") },
+    { kind: "monster", hint: t("hint.mob2") },
+    { kind: "monster", hint: t("hint.mob3") },
+    { kind: "monster", hint: t("hint.mobLarge") },
     { kind: "skill", hint: effectHint(largeEffect) },
     { kind: "skill", hint: effectHint("charge") },
   ]);
-  const largeName = (names[3] || "").slice(0, 16);
+  const largeName = (names[3] || "").slice(0, 32);
   const temper = largeName ? await temperamentOf(world, largeName) : "";
   NORMAL_KINDS.forEach((row, slot) => {
-    const name = (names[slot] || "").slice(0, 16);
+    const name = (names[slot] || "").slice(0, 32);
     if (!name) return;
     const already = get<{ id: string }>("SELECT id FROM monster_kinds WHERE world_id = ? AND size = 'normal' AND slot = ?", worldId, slot);
     if (already) return;
@@ -2123,14 +2159,14 @@ export async function mintRare(worldId: string, source: "shop" | "quest" | "boss
   if (!world) return "";
   const pack = ratedOf(worldId);
   const kind = source === "shop" ? "weapon" : source === "quest" ? "armor" : "trinket";
-  const itemHint = kind === "weapon" ? "带词缀的武器" : kind === "armor" ? "带词缀的防具" : "带词缀的佩戴物";
-  const affixHint = pack.affix === "skill" ? "让人多出一招" : pack.affix === "curse" ? "让打来的一下轻一点" : "打架不掉耐久";
+  const itemHint = kind === "weapon" ? t("hint.rareWeapon") : kind === "armor" ? t("hint.rareArmor") : t("hint.rareTrinket");
+  const affixHint = pack.affix === "skill" ? t("hint.affixSkill") : pack.affix === "curse" ? t("hint.affixCurse") : t("hint.affixSteady");
   const named = await nameBatch(worldContext(world), [
     { kind: "item", hint: itemHint },
     { kind: "affix", hint: affixHint },
   ]);
-  const name = (named[0] || "").slice(0, 16);
-  const affixName = (named[1] || "").slice(0, 12);
+  const name = (named[0] || "").slice(0, 32);
+  const affixName = (named[1] || "").slice(0, 32);
   if (!name || !affixName) return "";
   let skillName = "";
   let skillEffect = "";
@@ -2138,7 +2174,7 @@ export async function mintRare(worldId: string, source: "shop" | "quest" | "boss
   if (pack.affix === "skill") {
     const effect = offlineEffects(hashSeed(`${worldId}:affix-skill`), 1)[0] ?? "heavy";
     const skills = await nameBatch(worldContext(world, [name, affixName]), [{ kind: "skill", hint: effectHint(effect) }]);
-    skillName = (skills[0] || "").slice(0, 16);
+    skillName = (skills[0] || "").slice(0, 32);
     skillEffect = effect;
     skillCost = effectCost(effect);
   }
@@ -2179,8 +2215,12 @@ async function askEffects(pitch: string, tone: string, seed: number, count: numb
   const offline = offlineEffects(seed, count);
   const pull = async (again: boolean): Promise<Effect[]> => {
     const data = await completeJson(
-      `只从 heavy、guard、sure 里选 ${count} 个不同的效果。只返回 JSON：{"effects":[]}。不要起名字。`,
-      `${again ? "上一次不合格。重新选。\n" : ""}世界观：${pitch}\n调子：${tone}`,
+      currentLang() === "en"
+        ? `Pick ${count} different effects from heavy, guard, and sure. Return only JSON: {"effects":[]}. Do not invent names.`
+        : `只从 heavy、guard、sure 里选 ${count} 个不同的效果。只返回 JSON：{"effects":[]}。不要起名字。`,
+      currentLang() === "en"
+        ? `${again ? "The last pick was not valid. Choose again.\n" : ""}World: ${pitch}\nTone: ${tone}`
+        : `${again ? "上一次不合格。重新选。\n" : ""}世界观：${pitch}\n调子：${tone}`,
     );
     const raw = data && typeof data === "object" && Array.isArray((data as { effects?: unknown }).effects)
       ? (data as { effects: unknown[] }).effects
@@ -2200,9 +2240,11 @@ async function askEffects(pitch: string, tone: string, seed: number, count: numb
 
 async function temperamentOf(world: WorldRow, name: string): Promise<string> {
   const data = await completeJson(
-    "用一句写这只东西打架时的性子。不要起新名字，不要写伤害数字。只返回 JSON：{\"line\":\"\"}。",
-    `世界观：${world.pitch}\n调子：${world.tone}\n它叫：${name}`,
+    currentLang() === "en"
+      ? "Write one line about this creature's temper in a fight. Do not invent names or write damage numbers. Write in English. Return only JSON: {\"line\":\"\"}."
+      : "用一句写这只东西打架时的性子。不要起新名字，不要写伤害数字。只返回 JSON：{\"line\":\"\"}。",
+    currentLang() === "en" ? `World: ${world.pitch}\nTone: ${world.tone}\nIt is called: ${name}` : `世界观：${world.pitch}\n调子：${world.tone}\n它叫：${name}`,
   );
   const line = data && typeof data === "object" ? text((data as { line?: unknown }).line, "") : "";
-  return (line || world.tone || "先看对方还剩多少力气。").slice(0, 80);
+  return (line || world.tone || t("temper.default")).slice(0, 80);
 }

@@ -1,5 +1,6 @@
-import { SKILLS } from "../skills.ts";
+import { skillText } from "../skills.ts";
 import { completeJson } from "../llm.ts";
+import { currentLang, t } from "../i18n.ts";
 import { text } from "../util.ts";
 import type { NameContext } from "./name.ts";
 
@@ -18,8 +19,10 @@ export type BondDraft = {
 
 export async function inventBonds(ctx: NameContext): Promise<BondDraft[]> {
   const data = await completeJson(
-    SKILLS.bond,
-    [`世界观：${ctx.pitch.trim() || "玩家没写"}`, `调子：${ctx.tone.trim() || "没有"}`, `已经成立的事：${ctx.truths.filter(Boolean).join("；") || "没有"}`].join("\n"),
+    skillText("bond", currentLang()),
+    currentLang() === "en"
+      ? [`World: ${ctx.pitch.trim() || "the player wrote nothing"}`, `Tone: ${ctx.tone.trim() || "none"}`, `Already true: ${ctx.truths.filter(Boolean).join("; ") || "none"}`].join("\n")
+      : [`世界观：${ctx.pitch.trim() || "玩家没写"}`, `调子：${ctx.tone.trim() || "没有"}`, `已经成立的事：${ctx.truths.filter(Boolean).join("；") || "没有"}`].join("\n"),
   );
   return normalizeBonds(data);
 }
@@ -34,7 +37,7 @@ export function normalizeBonds(data: unknown): BondDraft[] {
 function readBond(value: unknown): BondDraft | null {
   if (!value || typeof value !== "object") return null;
   const row = value as Record<string, unknown>;
-  const bond = text(row.bond, "").slice(0, 12);
+  const bond = text(row.bond, "").slice(0, currentLang() === "en" ? 24 : 12);
   const aRole = text(row.a, "").slice(0, 24);
   const bRole = text(row.b, "").slice(0, 24);
   if (!bond || !aRole || !bRole) return null;
@@ -44,10 +47,10 @@ function readBond(value: unknown): BondDraft | null {
     aRole,
     bRole,
     form,
-    say: text(row.say, `我这边有一桩${bond}，是{other}。`).slice(0, 40),
-    wronged: text(row.wronged, `{other}的事，我记着。`).slice(0, 40),
+    say: text(row.say, t("bond.say", { bond, other: "{other}" })).slice(0, currentLang() === "en" ? 80 : 40),
+    wronged: text(row.wronged, t("bond.wronged", { other: "{other}" })).slice(0, currentLang() === "en" ? 80 : 40),
     cares: row.cares !== false && row.cares !== 0 && row.cares !== "false",
-    mark: text(row.mark, "").slice(0, 16),
+    mark: text(row.mark, "").slice(0, currentLang() === "en" ? 32 : 16),
   };
 }
 

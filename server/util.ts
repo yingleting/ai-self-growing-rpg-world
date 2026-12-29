@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { all, get, run } from "./db.ts";
+import { shown } from "./shown.ts";
 
 export const nid = (): string => randomUUID();
 
@@ -84,7 +85,7 @@ export function wornSkill(who: Player): { name: string; effect: string; cost: nu
   for (const id of [who.worn_weapon, who.worn_armor, who.worn_trinket]) {
     const gear = gearOf(id);
     if (gear?.affix === "skill" && gear.affix_skill_name && gear.affix_skill_effect) {
-      return { name: gear.affix_skill_name, effect: gear.affix_skill_effect, cost: gear.affix_skill_cost };
+      return { name: shown("items", id, "affix_skill_name") || gear.affix_skill_name, effect: gear.affix_skill_effect, cost: gear.affix_skill_cost };
     }
   }
   return undefined;

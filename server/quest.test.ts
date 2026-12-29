@@ -1,6 +1,9 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { setLangForTest } from "./i18n.ts";
 import { draftSay, liveBrief, questStatusLabel, type QuestRow } from "./quest.ts";
+
+setLangForTest("zh");
 
 function sample(partial: Partial<QuestRow>): QuestRow {
   return {
@@ -63,4 +66,12 @@ test("cross brief only names the direction", () => {
   const brief = liveBrief(sample({ template: "cross", target_name: "北边", reward_gold: 8 }));
   assert.match(brief, /到当前世界的北边走出去/);
   assert.doesNotMatch(brief, /灯塔/);
+});
+
+test("english briefs follow the current language", () => {
+  setLangForTest("en");
+  const brief = liveBrief(sample({}));
+  assert.match(brief, /Go to 河口镇 and find/);
+  assert.match(brief, /Not yet arrived/);
+  setLangForTest("zh");
 });

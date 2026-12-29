@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readConfig } from "./config.ts";
 import { get, run } from "./db.ts";
 import { clearSoftFail, noteModelUse, noteSoftFail, shouldSkipModel } from "./progress.ts";
+import { currentLang, t } from "./i18n.ts";
 
 const HARD_STATUS = new Set([401, 402, 403, 429]);
 const LLM_TIMEOUT_MS = 45_000;
@@ -55,7 +56,7 @@ export async function completeJson(system: string, user: string): Promise<unknow
     const body = await callModel(system, user, 0.8);
     const parsed = parseJson(body);
     if (!parsed) {
-      const repair = await callModel("把下面的文字收成一个 JSON 对象，不要 markdown。", body || user, 0.2);
+      const repair = await callModel(currentLang() === "en" ? "Turn the text below into one JSON object. No markdown." : "把下面的文字收成一个 JSON 对象，不要 markdown。", body || user, 0.2);
       const repaired = parseJson(repair);
       if (!repaired) {
         noteSoftFail();
@@ -104,10 +105,10 @@ function store(hash: string, body: unknown): void {
 }
 
 function hardMessage(status: number): string {
-  if (status === 401 || status === 403) return "密钥不对或没有权限，请改配置后再试。";
-  if (status === 402) return "额度用完了，请改配置后再试。";
-  if (status === 429) return "请求太密，请稍后再试或改配置。";
-  return "模型服务拒绝了请求，请改配置后再试。";
+  if (status === 401 || status === 403) return t("llm.auth");
+  if (status === 402) return t("llm.quota");
+  if (status === 429) return t("llm.rate");
+  return t("llm.refuse");
 }
 
 function isTimeout(error: unknown): boolean {
@@ -135,12 +136,12 @@ async function callModel(system: string, user: string, temperature: number): Pro
       signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
     });
   } catch (error) {
-    if (isTimeout(error)) throw new LlmHardError("模型响应太慢，请稍后再试或改配置。");
-    throw new LlmHardError("连不上模型服务，请检查接口地址。");
+    if (isTimeout(error)) throw new LlmHardError(t("llm.slow"));
+    throw new LlmHardError(t("llm.down"));
   }
   if (!response.ok) {
     if (HARD_STATUS.has(response.status)) throw new LlmHardError(hardMessage(response.status));
-    throw new Error(`模型请求失败 ${response.status}`);
+    throw new Error(t("llm.fail", { status: response.status }));
   }
   const data = (await response.json()) as {
     choices?: Array<{ message?: { content?: string } }>;
@@ -171,18 +172,18 @@ export async function listModels(): Promise<string[]> {
       signal: AbortSignal.timeout(LLM_TIMEOUT_MS),
     });
   } catch (error) {
-    if (isTimeout(error)) throw new LlmHardError("模型响应太慢，请稍后再试或改配置。");
-    throw new LlmHardError("连不上模型服务，请检查接口地址。");
+    if (isTimeout(error)) throw new LlmHardError(t("llm.slow"));
+    throw new LlmHardError(t("llm.down"));
   }
   if (!response.ok) {
     if (HARD_STATUS.has(response.status)) throw new LlmHardError(hardMessage(response.status));
-    throw new Error(`读取模型列表失败 ${response.status}`);
+    throw new Error(t("llm.listFail"));
   }
   const data = (await response.json()) as { data?: Array<{ id: string }> };
   return (data.data ?? []).map((item) => item.id).filter(Boolean);
 }
 
 export async function testModel(): Promise<string> {
-  const text = await callModel("只回答一个字：好", "试一下", 0);
+  const text = await callModel(currentLang() === "en" ? "Answer with one word: ok" : "只回答一个字：好", currentLang() === "en" ? "try" : "试一下", 0);
   return text.slice(0, 80);
 }

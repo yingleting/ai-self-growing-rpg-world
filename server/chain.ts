@@ -3,6 +3,9 @@ import { hashSeed, parseGrid } from "./mapgen.ts";
 import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
 import { nameBatch, type NameContext } from "./tools/name.ts";
 import { addItem, journal, nid, player } from "./util.ts";
+import { currentLang, t } from "./i18n.ts";
+import { edgeWord as edgeWordOf } from "./lang.ts";
+import { shown } from "./shown.ts";
 
 export type Edge = "N" | "S" | "E" | "W";
 export type ChainKind = "main" | "side" | "cross";
@@ -22,11 +25,10 @@ type StepDraft = {
 };
 
 const EDGES: Edge[] = ["N", "E", "S", "W"];
-const EDGE_WORD: Record<Edge, string> = { N: "北边", S: "南边", E: "东边", W: "西边" };
 const FILL = ["visit", "talk", "kill", "deliver"] as const;
 
 export function edgeWord(edge: string): string {
-  return EDGE_WORD[edge as Edge] ?? "边境外";
+  return edgeWordOf(currentLang(), edge);
 }
 
 export function oppositeEdge(edge: Edge): Edge {
@@ -54,13 +56,28 @@ export function firstWorldOf(worldId: string): boolean {
 
 export function startSpot(worldId: string): Cell | undefined {
   const cells = all<Cell>("SELECT x, y, biome FROM regions WHERE world_id = ?", worldId);
+  const saved = get<{ start_x: number; start_y: number }>("SELECT start_x, start_y FROM worlds WHERE id = ?", worldId);
+  if (saved && saved.start_x >= 0 && saved.start_y >= 0) {
+    const hit = cells.find((cell) => cell.x === saved.start_x && cell.y === saved.start_y);
+    if (hit) return hit;
+  }
+  const towns = cells.filter((cell) => cell.biome === "town").sort(byCoord);
+  return towns[0] ?? cells[0];
+}
+
+export function rememberStart(worldId: string): Cell | undefined {
+  const cells = all<Cell>("SELECT x, y, biome FROM regions WHERE world_id = ?", worldId);
   const towns = cells.filter((cell) => cell.biome === "town").sort(byCoord);
   const town = towns[0] ?? cells[0];
   if (!town) return undefined;
-  if (!firstWorldOf(worldId)) return town;
-  const villages = cells.filter((cell) => cell.biome === "village");
-  const near = villages.filter((cell) => dist(cell, town) === 1).sort(byCoord)[0];
-  return near ?? villages.sort(byCoord)[0] ?? town;
+  let start = town;
+  if (firstWorldOf(worldId)) {
+    const villages = cells.filter((cell) => cell.biome === "village");
+    const near = villages.filter((cell) => dist(cell, town) === 1).sort(byCoord)[0];
+    start = near ?? villages.sort(byCoord)[0] ?? town;
+  }
+  run("UPDATE worlds SET start_x = ?, start_y = ? WHERE id = ?", start.x, start.y, worldId);
+  return start;
 }
 
 export function assignBossRoles(worldId: string, start: Cell): void {
@@ -83,7 +100,7 @@ export async function planChains(
   pitch: string,
   parentNote: string,
 ): Promise<void> {
-  const start = startSpot(worldId) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0];
+  const start = rememberStart(worldId) ?? startSpot(worldId) ?? cells.filter((cell) => cell.biome === "town").sort(byCoord)[0] ?? cells[0];
   if (!start) return;
   assignBossRoles(worldId, start);
   const spots = spreadCells(cells, start);
@@ -122,7 +139,7 @@ export async function planChains(
     const crossLen = 3 + (hashSeed(`${worldId}:clen:${index}`) % 2);
     writeChain(worldId, "cross", Math.min(crossLen, length - 1), edge, buildCrossSteps(crossLen, start, spots, people, edge, index));
   }
-  if (parentNote.split("\n").some((line) => line.startsWith("未了："))) {
+  if (parentNote.split("\n").some((line) => line.startsWith("未了：") || line.startsWith("Unfinished:"))) {
     // 旧事仍走原来的零散线索，不并进主线。
   }
   const used = all<{ giver_x: number; giver_y: number; at_x: number; at_y: number }>(
@@ -163,11 +180,11 @@ export function offerChainQuests(worldId: string, region: { id: string; x: numbe
   const opening = !hold?.main_hold && mainDone === 0 && start && region.x === start.x && region.y === start.y;
   for (const chain of chains) {
     if (chain.kind === "main" && hold?.main_hold) continue;
-    if (chain.kind === "side" && mainDone < 2) continue;
+    if (chain.kind === "side" && (mainDone < 2 || teaching(worldId, mainDone))) continue;
     if (opening && chain.kind !== "main") continue;
     offerNext(chain.id, worldId, region);
   }
-  if (!opening) {
+  if (!opening && !teaching(worldId, mainDone)) {
     for (const chain of incoming) offerNext(chain.id, worldId, region);
     offerCasual(worldId, region);
   }
@@ -266,10 +283,10 @@ export function pulseSave(): void {
 
 export function rimState(worldId: string): { n: boolean; s: boolean; e: boolean; w: boolean; notes: Record<Edge, string> } {
   const notes: Record<Edge, string> = {
-    N: "世界北边，走出去会到另一处。",
-    S: "世界南边，走出去会到另一处。",
-    E: "世界东边，走出去会到另一处。",
-    W: "世界西边，走出去会到另一处。",
+    N: t("rim.n"),
+    S: t("rim.s"),
+    E: t("rim.e"),
+    W: t("rim.w"),
   };
   const hot = { n: false, s: false, e: false, w: false };
   const quests = all<QuestRow>(
@@ -279,7 +296,7 @@ export function rimState(worldId: string): { n: boolean; s: boolean; e: boolean;
     const edge = rimEdge(worldId, quest);
     if (!edge) continue;
     hot[edge.toLowerCase() as "n" | "s" | "e" | "w"] = true;
-    notes[edge] = `世界${edgeWord(edge)}。这里有事要往那边去。`;
+    notes[edge] = t("rim.quest", { edge: edgeWord(edge) });
   }
   return { ...hot, notes };
 }
@@ -397,10 +414,23 @@ function resolveGiver(
       step.chain_id,
       step.step - 1,
     );
-    if (prev?.template === "visit" && prev.reserved_npc) {
+    const prevQuest = get<{ giver_id: string; turnin_id: string; target_ref: string }>(
+      "SELECT giver_id, turnin_id, target_ref FROM quests WHERE chain_id = ? AND chain_step = ? AND status = 'done'",
+      step.chain_id,
+      step.step - 1,
+    );
+    const nextId =
+      prev?.template === "visit"
+        ? prevQuest?.turnin_id || prev.reserved_npc
+        : prev?.template === "deliver"
+          ? prevQuest?.target_ref.split("|")[1] || ""
+          : prev?.template === "kill" || prev?.template === "rest" || prev?.template === "talk" || prev?.template === "boss"
+            ? prevQuest?.giver_id || ""
+            : "";
+    if (nextId) {
       const npc = get<{ id: string; name: string; region_id: string }>(
         "SELECT id, name, region_id FROM npcs WHERE id = ?",
-        prev.reserved_npc,
+        nextId,
       );
       if (npc) {
         const here = get<{ id: string }>("SELECT id FROM regions WHERE id = ? AND x = ? AND y = ?", npc.region_id, region.x, region.y);
@@ -477,13 +507,14 @@ function plantQuest(
     if (guideId) run("UPDATE quests SET turnin_id = ? WHERE id = ?", guideId, id);
   }
   if (step.note.includes("tutorial-buy")) {
-    const buy = get<{ name: string }>("SELECT name FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1", chain.world_id);
+    const buy = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1", chain.world_id);
     const person = reservedName(step.reserved_npc) || step.target_name;
-    const hero = player()?.name || "";
-    const you = hero ? `${hero}，` : "";
+    const hero = player()?.name ? shown("player", 1) : "";
+    const you = hero ? t("say.you", { name: hero }) : "";
+    const item = buy?.id ? shown("items", buy.id) : buy?.name || t("brief.item");
     run(
       "UPDATE quests SET say = ?, phrase = ? WHERE id = ?",
-      `${you}去跟商人买${buy?.name || "那件便宜货"}，交给${person}。`,
+      t("say.deliver", { you, item, person, pay: t("say.payPlain") }),
       "tutorial-kit",
       id,
     );
@@ -512,7 +543,7 @@ function resolveTarget(step: StepRow, chain: { dest_world: string; world_id: str
     step.at_x,
     step.at_y,
   );
-  return { ref: region?.id ?? "", name: region?.name || step.target_name || "那里" };
+  return { ref: region?.id ?? "", name: (region?.id ? shown("regions", region.id) : "") || region?.name || step.target_name || t("brief.there") };
 }
 
 export function bindDestSteps(destWorld: string, landing: { x: number; y: number }): void {
@@ -747,7 +778,7 @@ function giveFinalKey(worldId: string): void {
   if (!keyId) return;
   addItem(keyId, 1);
   const name = get<{ name: string }>("SELECT name FROM items WHERE id = ?", keyId)?.name;
-  if (name) journal(`你拿到了${name}。`, player()?.steps ?? 0);
+  if (name) journal(t("log.got", { name }), player()?.steps ?? 0);
 }
 
 function mainStepsDone(worldId: string): number {
@@ -755,6 +786,10 @@ function mainStepsDone(worldId: string): number {
     "SELECT COUNT(*) AS n FROM quests WHERE world_id = ? AND chain_kind = 'main' AND status = 'done'",
     worldId,
   )?.n ?? 0;
+}
+
+function teaching(worldId: string, mainDone: number): boolean {
+  return firstWorldOf(worldId) && mainDone < 6;
 }
 
 function writeChain(worldId: string, kind: ChainKind, length: number, edge: string, steps: StepDraft[]): void {
@@ -982,7 +1017,7 @@ function bossStep(giver: Cell, home: Home | undefined, tag: string): StepDraft {
     atX: home?.x ?? giver.x,
     atY: home?.y ?? giver.y,
     reserved: "",
-    targetName: home ? regionName(home) : "那里",
+    targetName: home ? regionName(home) : t("brief.there"),
     targetRef: "",
     note: tag,
   };
@@ -1027,15 +1062,17 @@ function fillStep(
 function reservedName(id: string): string {
   if (!id) return "";
   return (
+    shown("npcs", id) ||
     get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", id)?.name ||
     get<{ target_name: string }>("SELECT target_name FROM threads WHERE reserved_npc = ? AND target_name != '' LIMIT 1", id)?.target_name ||
     ""
   );
 }
 
-function regionName(cell: { x: number; y: number; name?: string }): string {
+function regionName(cell: { x: number; y: number; name?: string; id?: string }): string {
+  if (cell.id) return shown("regions", cell.id) || cell.name || t("brief.there");
   if (cell.name) return cell.name;
-  return "那里";
+  return t("brief.there");
 }
 
 function refreshStepPlaces(worldId: string): void {
@@ -1043,7 +1080,7 @@ function refreshStepPlaces(worldId: string): void {
   for (const step of steps) {
     if (step.template !== "visit" && step.template !== "kill" && step.template !== "boss" && step.template !== "rest") continue;
     const name = regionNameAt(worldId, step.at_x, step.at_y);
-    if (name && name !== "那里") run("UPDATE chain_steps SET target_name = ? WHERE id = ?", name, step.id);
+    if (name && name !== t("brief.there")) run("UPDATE chain_steps SET target_name = ? WHERE id = ?", name, step.id);
   }
 }
 
@@ -1088,7 +1125,7 @@ async function nameNeeded(
   if (!pending.length) return;
   const names = await nameBatch(ctx(pitch, brief), pending.map((cell) => ({ kind: "region" as const, hint: cell.biome })));
   pending.forEach((cell, index) => {
-    run("UPDATE regions SET name = ? WHERE world_id = ? AND x = ? AND y = ?", (names[index] || "").slice(0, 12), worldId, cell.x, cell.y);
+    run("UPDATE regions SET name = ? WHERE world_id = ? AND x = ? AND y = ?", (names[index] || "").slice(0, 32), worldId, cell.x, cell.y);
   });
 }
 
@@ -1103,12 +1140,12 @@ async function reservePeople(
 ): Promise<Person[]> {
   const names = await nameBatch(
     ctx(pitch, brief),
-    Array.from({ length: count }, (_, index) => ({ kind: "person" as const, hint: `路上要找的人${index + 1}` })),
+    Array.from({ length: count }, (_, index) => ({ kind: "person" as const, hint: t("hint.roadPerson", { n: index + 1 }) })),
   );
   return names.map((name, index) => {
     const id = nid();
     const at = spots[index % Math.max(1, spots.length)] ?? spots[0];
-    const clean = (name || "").slice(0, 16);
+    const clean = (name || "").slice(0, 24);
     if (at && clean) {
       run(
         `INSERT INTO threads (id, world_id, template, note, reserved_npc, target_ref, target_name, at_x, at_y, used)
@@ -1143,7 +1180,8 @@ function regionIdAt(worldId: string, x: number, y: number): string {
 }
 
 function regionNameAt(worldId: string, x: number, y: number): string {
-  return get<{ name: string }>("SELECT name FROM regions WHERE world_id = ? AND x = ? AND y = ?", worldId, x, y)?.name || "那里";
+  const id = regionIdAt(worldId, x, y);
+  return (id ? shown("regions", id) : "") || t("brief.there");
 }
 
 function ctx(pitch: string, brief: { tone: string; truths: string[] }): NameContext {

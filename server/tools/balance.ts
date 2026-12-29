@@ -1,4 +1,5 @@
 import { completeJson } from "../llm.ts";
+import { currentLang } from "../i18n.ts";
 import { BOSS_STATS, LARGE_KIND, NORMAL_KINDS } from "../moves.ts";
 
 export type AffixEffect = "skill" | "curse" | "steady";
@@ -99,8 +100,12 @@ function readRated(data: unknown, fallback: Rated): { value: Rated; clean: boole
 export async function ratePack(fallback: Rated, pitch: string, tone: string): Promise<Rated> {
   const ask = async (again: boolean): Promise<{ value: Rated; clean: boolean }> => {
     const data = await completeJson(
-      "只评数字，不起名字。按主角体力 100、空手伤害 16，把下面的数改到范围内，让普通怪大约 2 到 4 下被打倒、5 到 8 下才能打倒人，头目大约 6 到 10 下、大约 4 下会威胁到人。食物 10 到 40。武器伤害 24 到 40，防具减伤 4 到 10。耐久都是 16 到 24。普通怪体力 40 到 80、伤害 12 到 20。大型怪体力 100 到 160、伤害 16 到 22。头目体力 192 到 320、伤害 20 到 28。affix 只能是 skill、curse、steady。只返回同一个 JSON 形状。",
-      `${again ? "上一次有数不在范围内。按范围重给。\n" : ""}世界观：${pitch}\n调子：${tone}\n${JSON.stringify(fallback)}`,
+      currentLang() === "en"
+        ? "Rate numbers only; do not invent names. With player HP 100 and unarmed damage 16, move the numbers into range so ordinary monsters fall in about 2 to 4 hits and take 5 to 8 hits to knock the player down, and a boss takes about 6 to 10 hits and threatens the player in about 4. Food 10 to 40. Weapon damage 24 to 40, armor reduction 4 to 10. Durability 16 to 24. Ordinary monster HP 40 to 80, damage 12 to 20. Large monster HP 100 to 160, damage 16 to 22. Boss HP 192 to 320, damage 20 to 28. affix may only be skill, curse, or steady. Return the same JSON shape."
+        : "只评数字，不起名字。按主角体力 100、空手伤害 16，把下面的数改到范围内，让普通怪大约 2 到 4 下被打倒、5 到 8 下才能打倒人，头目大约 6 到 10 下、大约 4 下会威胁到人。食物 10 到 40。武器伤害 24 到 40，防具减伤 4 到 10。耐久都是 16 到 24。普通怪体力 40 到 80、伤害 12 到 20。大型怪体力 100 到 160、伤害 16 到 22。头目体力 192 到 320、伤害 20 到 28。affix 只能是 skill、curse、steady。只返回同一个 JSON 形状。",
+      currentLang() === "en"
+        ? `${again ? "The last numbers were out of range. Give them again in range.\n" : ""}World: ${pitch}\nTone: ${tone}\n${JSON.stringify(fallback)}`
+        : `${again ? "上一次有数不在范围内。按范围重给。\n" : ""}世界观：${pitch}\n调子：${tone}\n${JSON.stringify(fallback)}`,
     );
     if (!data) return { value: fallback, clean: false };
     return readRated(data, fallback);

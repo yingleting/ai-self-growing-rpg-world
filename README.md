@@ -1,96 +1,76 @@
 # my-ai-game
 
-本地单机的一页走路游戏：你写一段开场话，程序据此长出一片可走的世界。地名、人名、物品名、招式名都跟着这段话走，不绑死某一套题材。可选地接上大语言模型，让名字和见闻更贴你写的调子；不接也能完整玩完，只是文案更朴素。
+Write one sentence, and a world you can walk into grows from it.
 
-## 这是什么
+You describe the place you want: salt and a lighthouse by the sea, a mining town in the rain, a city that only opens at night. The program lays an atlas from that sentence, names what belongs there, and sets people and matters in place. A cell you have not entered stays fog until you walk in. At the rim of this land, the next land grows.
 
-- **一页浏览器**：状态栏、地图、对话、行囊、任务都在同一页切换页签，没有单独的菜单关卡。
-- **开局一句话定调**：你写想去什么样的地方；世界简介、配色、起名都围着这段话。
-- **边走边长**：开局只铺出发的那一格。走进没铺过的格子、走出大地图边缘时，再生成那一格或下一片世界，生成时有进度界面。
-- **规则在服务器**：走路、打架、买卖、任务成败都在本地服务端算完，再把整页状态交给浏览器画。页面不自己改数值。
-- **模型可选**：第一页或「设置」里填接口地址、密钥、模型名。填了名字和对话更贴世界观；没填走离线兜底。密钥错、没额度等硬错误会在开局/进新格时停住退回，避免半成品世界留下。
+The game is playable with no language model. With a model, names, sightings, and talk follow your sentence more closely. The default language is English; you can switch to Chinese on the title page or in Settings.
 
-技术上：前端 Vite + TypeScript，服务端 Node（自带 `node:sqlite`），存档一个 SQLite 文件。给玩家的是可双击启动的开箱目录，不必自己装 Node。
+[中文说明](README_zh.md)
 
-## 玩家
+## How the world grows
 
-### 怎么开
+A new game is not a level select. You hand over a paragraph.
 
-打开拿到的开箱目录，双击「启动my-ai-game.bat」。浏览器会自己打开。关掉黑色窗口，游戏就退出。同目录的「怎么玩.txt」是更短的一页说明。
+1. **Tone first.** The program reads the mood of the place, what is already true, what must not be broken, and how wide the land is. Color follows the same paragraph: paper, ink, quest, shop, and foe stay apart instead of muddying into one.
+2. **Then the atlas.** Cells start as town, village, or wild. Towns keep their distance. Villages tend to sit beside towns. Wild ground lies further out. The first world always starts you in a village next to a town.
+3. **Names on demand.** The world name, the newcomer's name, and the next places you must reach come from the naming tool first. Other cells wait until you walk in. If the model invents a name somewhere else, it is thrown away.
+4. **People and matters follow the map.** Each world has a few hardest foes. The main line walks you through every town and at least half the villages, knocks down mid bosses, and only at the end faces a locked room. Ordinary two-step jobs do not stretch across half the map; if the road is long, someone on the way will speak.
+5. **A cell opens when you enter.** Only the starting cell is laid out at the beginning. Roads, people, merchants, usable things, and blocking monsters belong to that cell. Unlaid places stay fog on the atlas.
+6. **Past the rim, another world.** Walk off this atlas and a seam leads to the next land. That land still grows from your original sentence, plus which side you came from.
 
-第一次打开会在开箱目录里生成存档 `data\game.sqlite`。删档、换档要先关掉黑色窗口，再动这个文件，然后重新双击启动。页面「设置」里也有同样的说明。
+No two runs are the same. The same sentence again uses a new seed: town and village places, names, and errands change. Change one character, and the tone and colors change with it.
 
-### 怎么玩
+## After you walk in
 
-- 走路：W A S D。正在打字时这些键只打字。
-- 页面上方：体力；打架时才看得到蓝；钱；步数；走进一格、交差或买成东西时会闪「已记下」。主线写当前这一步要做什么；底下「眼前」是可以不管的另一件事。
-- 页签：地图、舆图、行囊、任务、帮助、图例、设置。帮助和图例里有同一套字符对照。
-- 人：走到同格上会开口；从那一格走出去就离开对话。对方先说原话，答应和交差是按钮。任务页一条一个框，先写对方原话，底下留要求、进度和奖励。已完成的默认不列出，要点「显示已完成」才看见。当前世界的主线排在最前。探访要到当地找人交差；送东西交给指定的接收人；打倒和头目交给发这件事的人。
-- 行囊：可换上武器、防具和一件佩戴的东西。穿着打架会掉耐久，掉光就坏。钥匙、食物和拿去卖的东西不占身上的位置。战斗中不能换装。
-- 打架：你先选这一下做什么，对方也选，然后一起结算。蓝不够时那一招出不去。普通攻击不耗蓝。
-- 死了：在这片世界的第一座城里醒来。体力回满，钱丢掉一半。身上的东西和答应过的事还在。
+The page is a sheet of paper: status on top, a one-glyph-one-place map in the middle, and what just happened below. Tabs hold the atlas, bag, quests, and help.
 
-新开的第一片世界：出生在紧挨一座城的村子。进局后引路人会先开口，说清你是谁、你们的关系、近来的事，再递出村里的第一件小事。可以走开，不会替你点答应。村里先教找人、打架、回血和买卖，然后才出村走主线。主线会经过每座城和过半村子，最后才打倒这片地方最难对付的；那一间屋子锁着，钥匙打前才给。走出边境新开的一片仍有引路人和主线，但不会自动拉进对话。若你已经接了指向这边的跨世界任务，落地后先跟这条任务走，本世界主线第一步稍后再递。沿原路回到玩过的世界，不会重开场。舆图只画当前世界，四边加框；你所在的格子画成 *，有事要往某一边去时，那一边变成任务色。
+The first world starts in a village. A guide speaks first: who you are, how you know each other, what recently happened, then the first small village job. You may walk away; the game will not accept for you. The village teaches finding someone, fighting, healing, and trade, then lets you leave. Later worlds start in the first town and do not repeat that lesson.
 
-地图是一字一地。`*` 是你，小地图和舆图上都是这个。`p` 是人，`$` 是商人，`w` 是怪。有事可接、可交、要去办时，这个字改成任务色并加粗，不再换成叹号。舆图上你所在的格子如果有事，`*` 也用任务色。鼠标停在格子上或点舆图一格，会用文字写出这里有没有事。
+A quest is two parts: first what the other person said, then what you must do now. Accept and turn in during talk. Visits and deliveries go to the right person on the spot; after a knockdown you return to the one who asked. You may refuse the main line; the status bar still shows the current step.
 
-第一次做事时，初始世界会跳出一条提示，点「知道了」就记下。开场对话进行中不弹。帮助里可以再打开新手提示；接上模型时也可以问怎么玩和本局已经知道的事。
+Death does not wipe progress. You return to the starting cell of this world, HP fills, and half your gold is gone.
 
-走进已经铺过的格子，会写「走进某某」。走进还没铺过的地方，留在游戏画面上写「在铺这一格」，铺好再进。走出这张大地图的边，会接到下一片世界。
+Switching language changes the interface, hints, live quest briefs, and later new names. Names already in the save are not regenerated. When a name is on screen, it is shown in the current language by sound: Jim becomes 吉姆, 赵林 becomes zhao lin. Both forms are stored, so switching back and forth does not transliterate again. Lines already written in the journal stay as they were.
 
-开局前是白底黑字。世界写出来之后，颜色跟着开场那段话走。任务色、商人色、怪物色和正文拉开，不会糊成一种颜色。
+## Run it yourself
 
-### 模型设置
+To hand the game to someone else, use the play folder and double-click `启动my-ai-game.bat`. Node does not need to be installed first. `怎么玩.txt` in that folder is a shorter page.
 
-第一页就能填模型地址、密钥和模型名，进游戏后「设置」里也能改，会写进旁边的 `config.json`，不必手改文件。没填也能玩。
-
-填了却密钥错、没额度、请求太密、连不上或等太久时：开局、走进未铺的格子、走出世界边会停住并退回上一步，半成品清掉，页面提示你改配置。说话、见闻这类零散调用改用离线文案，不会把你踢回标题页。生成卡住时仍能改设置、试连接。
-
-生成页会显示「用上 / 离线 / 缓存」次数。填了配置却仍有离线次数时，进局后会提示一次。
-
-## 开发者
-
-改代码之前先看 [设计记录.md](设计记录.md)。那篇按「第一次接手」写：现在跑的是什么规则、名字和数值谁说了算、文件从哪改。改了机制之后把设计记录一起改掉，写成现状，不要写成更新日志。
-
-在这份源码里改、测：
+To work on the code, in this directory:
 
 ```bash
 npm install
 npm run dev
 ```
 
-浏览器打开 `http://localhost:5173`。这是改代码时用的，玩家走上面的开箱版。
+Open `http://localhost:5173`. Typecheck is `npm run typecheck`. Tests are `npm test`. Tests use a temporary database and do not touch a save you are playing.
 
-类型检查是 `npm run typecheck`，测试是 `npm test`。测试用临时数据库，不会动正在玩的那份存档。
+Finer rules, numbers, and file duties are in [设计记录.md](设计记录.md).
 
-## 开箱版
+### Model
 
-给没装 Node 的人玩的那一份放在源码仓库外面，目录由打包的人自己定，下面称开箱目录。它是当前代码的一份拷贝，改了这边不会跟着变。改完要给别人玩，按下面重打。重打时覆盖页面、服务端和启动程序，保留开箱目录里已有的 `data` 和 `config.json`，那是玩家的存档和设置。
+On the first page or in Settings you can fill the API URL, key, and model name. They are written to `config.json` beside the game. You can play with them blank.
 
-开箱版里有这些东西：
+If the key is wrong, the quota is gone, requests are too dense, the service cannot be reached, or the wait is too long: starting a game, walking into an unlaid cell, or leaving the world rim stops and rolls back, and the half-built piece is cleared. Talk, sightings, and similar side calls fall back to plain sentences and do not kick you to the title page.
 
-- `www`：译好的页面
-- `server`：算世界的程序，含 `schema.sql`，不含测试
-- `runtime\node.exe`：一份能单独跑的 Node，不带 npm，也不带 `node_modules`
-- `start.mjs`、`启动my-ai-game.bat`、`怎么玩.txt`、`config.example.json`
+## Play folder
 
-`start.mjs` 启动时把工作目录定在开箱版根目录，所以存档和设置落在它旁边。它只听 `127.0.0.1:17373`，避免和源码调试的 `5173` 抢。浏览器由它自己打开。设了环境变量 `VERGE_NO_OPEN=1` 时不弹浏览器，那是自己检查用的。
+The play folder is a copy of the current code, kept outside the source tree. A rebuild overwrites the page, server, and starter, and keeps existing `data` and `config.json`.
 
-第一次打开、旁边还没有存档时，程序会建 `data\game.sqlite` 和一份空的 `config.json`。密钥空着也能玩。
+The play folder holds:
 
-重打步骤，在本目录执行：
+- `www`: the built page
+- `server`: the program that runs the world, including `schema.sql`, without tests
+- `runtime\node.exe`: a Node that can run alone
+- `start.mjs`, `启动my-ai-game.bat`, `怎么玩.txt`, `config.example.json`
+
+`start.mjs` listens only on `127.0.0.1:17373`. With `VERGE_NO_OPEN=1` it does not open a browser.
+
+Rebuild:
 
 ```bash
-npx vite build --outDir "<开箱目录>/www" --emptyOutDir
+npx vite build --outDir "<play folder>/www" --emptyOutDir
 ```
 
-`<开箱目录>` 换成你自己定的那个文件夹。
-
-然后：
-
-1. 把 `server` 拷进开箱版，`*.test.ts` 不要带，`schema.sql` 要在。
-2. 只拷 `config.example.json`。不要拷 `config.json`，里面可能有密钥。不要拷 `data\game.sqlite`。
-3. 把本机的 `node.exe` 拷到开箱版的 `runtime\node.exe`。要 Node 24 这一档：自带 `node:sqlite`，并且能直接跑 `.ts`。这次打包用的是 v24.15.0。服务端只用 Node 自带的功能，所以不用把依赖装进开箱版。
-4. `启动my-ai-game.bat` 先切到自己所在的文件夹，再执行 `runtime\node.exe --experimental-strip-types start.mjs`。
-
-试开一次，确认页面停在写开局那段话的画面，并且 `data\game.sqlite` 会自己出现。若这次只是检查、开箱版里还没有人的正式档，检查完把刚生成的 `data` 和 `config.json` 删掉，留下给玩家的是空的一份。
+Then copy `server` in (without `*.test.ts`), copy only `config.example.json`, and copy this machine's Node 24 `node.exe` to `runtime\node.exe`. Do not copy `config.json` or a save. This pack used v24.15.0.

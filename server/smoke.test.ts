@@ -150,6 +150,9 @@ test("an offline world can be entered and walked", async () => {
     who?.ry,
   );
   assert.equal(startBiome?.biome, "village");
+  const savedStart = get<{ start_x: number; start_y: number }>("SELECT start_x, start_y FROM worlds WHERE id = ?", who?.world_id);
+  assert.equal(savedStart?.start_x, who?.rx);
+  assert.equal(savedStart?.start_y, who?.ry);
   const startPeople = all<{ id: string }>(
     "SELECT npcs.id AS id FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?",
     who?.world_id,

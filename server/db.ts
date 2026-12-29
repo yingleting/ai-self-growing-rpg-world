@@ -82,6 +82,8 @@ export function initDatabase(): boolean {
     ensureColumn("worlds", "final_key_id", "ALTER TABLE worlds ADD COLUMN final_key_id text NOT NULL DEFAULT ''");
     ensureColumn("worlds", "main_hold", "ALTER TABLE worlds ADD COLUMN main_hold integer NOT NULL DEFAULT 0");
     ensureColumn("worlds", "guide_quest", "ALTER TABLE worlds ADD COLUMN guide_quest text NOT NULL DEFAULT ''");
+    ensureColumn("worlds", "start_x", "ALTER TABLE worlds ADD COLUMN start_x integer NOT NULL DEFAULT -1");
+    ensureColumn("worlds", "start_y", "ALTER TABLE worlds ADD COLUMN start_y integer NOT NULL DEFAULT -1");
     ensureColumn("regions", "boss_role", "ALTER TABLE regions ADD COLUMN boss_role text NOT NULL DEFAULT ''");
     ensureColumn("monsters", "final_boss", "ALTER TABLE monsters ADD COLUMN final_boss integer NOT NULL DEFAULT 0");
     ensureColumn("quests", "chain_id", "ALTER TABLE quests ADD COLUMN chain_id text NOT NULL DEFAULT ''");
@@ -103,6 +105,10 @@ export function initDatabase(): boolean {
     ensureColumn("monsters", "charge_name", "ALTER TABLE monsters ADD COLUMN charge_name text NOT NULL DEFAULT ''");
     ensureColumn("monsters", "temperament", "ALTER TABLE monsters ADD COLUMN temperament text NOT NULL DEFAULT ''");
     ensureColumn("monsters", "kind_id", "ALTER TABLE monsters ADD COLUMN kind_id text NOT NULL DEFAULT ''");
+    for (const [table, field] of NAME_FIELDS) {
+      ensureColumn(table, `${field}_zh`, `ALTER TABLE ${table} ADD COLUMN ${field}_zh text NOT NULL DEFAULT ''`);
+      ensureColumn(table, `${field}_en`, `ALTER TABLE ${table} ADD COLUMN ${field}_en text NOT NULL DEFAULT ''`);
+    }
     dbError = "";
     return true;
   } catch (error) {
@@ -112,6 +118,31 @@ export function initDatabase(): boolean {
   }
 }
 
+const NAME_FIELDS: Array<[string, string]> = [
+  ["worlds", "name"],
+  ["worlds", "hero_name"],
+  ["worlds", "skill_a_name"],
+  ["worlds", "skill_b_name"],
+  ["worlds", "charge_name"],
+  ["regions", "name"],
+  ["npcs", "name"],
+  ["items", "name"],
+  ["items", "affix_name"],
+  ["items", "affix_skill_name"],
+  ["props", "name"],
+  ["monsters", "name"],
+  ["monsters", "skill_a_name"],
+  ["monsters", "skill_b_name"],
+  ["monsters", "charge_name"],
+  ["monster_kinds", "name"],
+  ["monster_kinds", "skill_name"],
+  ["monster_kinds", "charge_name"],
+  ["player", "name"],
+  ["player", "skill_a_name"],
+  ["player", "skill_b_name"],
+  ["player", "charge_name"],
+];
+
 function ensureColumn(table: string, column: string, ddl: string): void {
   const rows = db?.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }> | undefined;
   if (rows?.some((row) => row.name === column)) return;
@@ -119,7 +150,7 @@ function ensureColumn(table: string, column: string, ddl: string): void {
 }
 
 function handle(): DatabaseSync {
-  if (!db) throw new Error(dbError || "存档文件打不开");
+  if (!db) throw new Error(dbError || "save file will not open");
   return db;
 }
 

@@ -1,3 +1,5 @@
+import { t } from "./i18n.ts";
+
 // 招式只许这三种效果。名字另走起名工具，伤害数字不让模型改。
 export const EFFECTS = ["heavy", "guard", "sure"] as const;
 export type Effect = (typeof EFFECTS)[number];
@@ -13,10 +15,10 @@ export function effectCost(effect: Effect): number {
 }
 
 export function effectHint(effect: Effect | "charge"): string {
-  if (effect === "heavy") return "更疼但容易落空的招式";
-  if (effect === "guard") return "这一下自己不打、少挨打的招式";
-  if (effect === "sure") return "几乎打得中、没那么疼的招式";
-  return "把用掉的力气补回来的动作";
+  if (effect === "heavy") return t("effect.heavy");
+  if (effect === "guard") return t("effect.guard");
+  if (effect === "sure") return t("effect.sure");
+  return t("effect.charge");
 }
 
 export function offlineEffects(seed: number, count: number): Effect[] {

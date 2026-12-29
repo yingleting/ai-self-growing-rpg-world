@@ -1,9 +1,8 @@
-import { SKILLS } from "./skills.ts";
 import { completeJsonSoft, isLlmHardError, llmReady } from "./llm.ts";
 import { all, get, run } from "./db.ts";
 import { createWorld, dropWorld, generateRegion, mintRare, placePlayer } from "./worldgen.ts";
 import { liveBrief, questSay, type QuestRow } from "./quest.ts";
-import { advanceChain, bindCrossWorld, bindDestSteps, offerChainQuests, pulseSave, reviveQuestTargets, reviveRegion, settleCrossWalk } from "./chain.ts";
+import { advanceChain, bindCrossWorld, bindDestSteps, offerChainQuests, pulseSave, reviveQuestTargets, reviveRegion, settleCrossWalk, startSpot } from "./chain.ts";
 import { withDismissed } from "./hints.ts";
 import { clearPlayNote, setArrive, setPlayNote } from "./note.ts";
 import { modelStats } from "./progress.ts";
@@ -23,6 +22,9 @@ import {
 import { CHARGE_GAIN, damageFactor, effectCost, hitChance, isEffect, type Effect } from "./moves.ts";
 import { addItem, counts, effectiveMaxMp, gearOf, hasItem, journal, nid, player, priceOf, quotePrice, shelfFloor, takeItem, text, worldScaled, wornSkill, type Player } from "./util.ts";
 import { closeJob, openJob } from "./progress.ts";
+import { currentLang, t } from "./i18n.ts";
+import { shown } from "./shown.ts";
+import { skillText } from "./skills.ts";
 
 type Edge = "N" | "S" | "E" | "W";
 type Region = {
@@ -118,13 +120,13 @@ export async function startGame(pitch: string): Promise<void> {
   openJob();
   let worldId = "";
   try {
-    worldId = await createWorld(pitch.trim() || "一片还能走路的地方");
+    worldId = await createWorld(pitch.trim() || t("pitch.default"));
     await placePlayer(worldId, who);
     await arrived();
     await beginOpening(worldId);
     const stats = modelStats();
     if (llmReady() && stats.no > 0) {
-      setPlayNote("有些名字是离线拼的，想更贴开局那段话，可在设置里改配置后另开一局。");
+      setPlayNote(t("log.offlineNames"));
     } else {
       clearPlayNote();
     }
@@ -157,8 +159,8 @@ async function beginOpening(worldId: string): Promise<void> {
 }
 
 function relationOf(worldId: string): string {
-  const kinds = ["亲戚", "朋友", "师傅", "上级"];
-  return kinds[hashSeed(worldId) % kinds.length] ?? "朋友";
+  const kinds = [t("rel.kin"), t("rel.friend"), t("rel.teacher"), t("rel.chief")];
+  return kinds[hashSeed(worldId) % kinds.length] ?? t("rel.friend");
 }
 
 function writeGuideBond(guide: Npc, relation: string): void {
@@ -166,7 +168,7 @@ function writeGuideBond(guide: Npc, relation: string): void {
     "INSERT INTO npc_memories (id, npc_id, text, step) VALUES (?, ?, ?, ?)",
     nid(),
     guide.id,
-    `我是对方的${relation}。`.slice(0, 80),
+    t("bond.memory", { relation }).slice(0, 80),
     player()?.steps ?? 0,
   );
 }
@@ -178,31 +180,38 @@ async function openingLines(
   hero: string,
   relation: string,
 ): Promise<string[]> {
-  const identity = identityFromPitch(world.pitch) || "刚到这里的人";
+  const identity = identityFromPitch(world.pitch) || t("open.identity");
   const truths = truthsOf(world.truths);
   const first = get<QuestRow>(
     "SELECT * FROM quests WHERE chain_kind = 'main' AND chain_step = 1 AND world_id = ? LIMIT 1",
     worldId,
   );
-  const hook = first ? questSay(first) : "先在这里站稳，再往外走。";
+  const hook = first ? questSay(first) : t("open.hook");
+  const guideName = shown("npcs", guide.id) || guide.name;
+  const heroName = hero ? shown("player", 1) || hero : "";
   const fallback = [
-    `${guide.name}：${hero ? `${hero}，` : ""}你是${identity}。`,
-    `${guide.name}：我是你的${relation}。`,
-    `${guide.name}：近来${truths[0] || "路上不太平"}。`,
-    `${guide.name}：${hook}你要是愿意，先去办这一件。`,
+    t("open.who", { guide: guideName, hero: heroName ? t("say.you", { name: heroName }) : "", identity }),
+    t("open.bond", { guide: guideName, relation }),
+    t("open.news", { guide: guideName, truth: truths[0] || t("open.uneasy") }),
+    t("open.job", { guide: guideName, hook }),
   ];
   const data = await completeJsonSoft(
-    "用这个人的口气写四句见面的话，顺序固定：先说对方是谁，再说你们的关系，再说近来发生的一件已经成立的事，最后才递出眼前要办的第一步。可以叫对方的称呼。不要替对方答应，不要发东西，不要新编人名地名，不要一上来就叫人去打倒最难对付的。只返回 JSON：{\"lines\":[\"\",\"\",\"\",\"\"]}。",
-    `世界：${world.name}\n开局话：${world.pitch}\n调子：${world.tone}\n已经成立：${truths.join("；") || "没有"}\n说话的人：${guide.name}，${guide.role}\n对方称呼：${hero || "你"}\n对方身份：${identity}\n关系：${relation}\n第一步：${hook}\n底稿：${fallback.join(" / ")}`,
+    currentLang() === "en"
+      ? "Write four greeting lines in this person's voice, in this order: who the other person is, how you know them, one already-true recent event, then the first small job. You may use their name. Do not accept for them, do not give items, do not invent names, and do not send them after the hardest foe yet. Write in English. Return only JSON: {\"lines\":[\"\",\"\",\"\",\"\"]}."
+      : "用这个人的口气写四句见面的话，顺序固定：先说对方是谁，再说你们的关系，再说近来发生的一件已经成立的事，最后才递出眼前要办的第一步。可以叫对方的称呼。不要替对方答应，不要发东西，不要新编人名地名，不要一上来就叫人去打倒最难对付的。只返回 JSON：{\"lines\":[\"\",\"\",\"\",\"\"]}。",
+    currentLang() === "en"
+      ? `World: ${shown("worlds", worldId) || world.name}\nOpening: ${world.pitch}\nTone: ${world.tone}\nAlready true: ${truths.join("; ") || "none"}\nSpeaker: ${guideName}, ${guide.role}\nOther name: ${heroName || "you"}\nOther identity: ${identity}\nRelation: ${relation}\nFirst step: ${hook}\nDraft: ${fallback.join(" / ")}`
+      : `世界：${shown("worlds", worldId) || world.name}\n开局话：${world.pitch}\n调子：${world.tone}\n已经成立：${truths.join("；") || "没有"}\n说话的人：${guideName}，${guide.role}\n对方称呼：${heroName || "你"}\n对方身份：${identity}\n关系：${relation}\n第一步：${hook}\n底稿：${fallback.join(" / ")}`,
   );
   const raw = data && typeof data === "object" && Array.isArray((data as { lines?: unknown }).lines) ? (data as { lines: unknown[] }).lines : [];
   const lines = raw.map((line) => text(line, "")).filter(Boolean).slice(0, 4);
-  const used = lines.length === 4 ? lines : fallback.map((line) => line.replace(`${guide.name}：`, ""));
-  return used.map((line) => `${guide.name}：${line.replace(new RegExp(`^${guide.name}：`), "").slice(0, 80)}`);
+  const prefix = currentLang() === "en" ? `${guideName}: ` : `${guideName}：`;
+  const used = lines.length === 4 ? lines : fallback.map((line) => line.replace(prefix, "").replace(`${guideName}：`, "").replace(`${guideName}: `, ""));
+  return used.map((line, index) => `${prefix}${line.replace(new RegExp(`^${guideName}[：:]\\s*`), "").slice(0, index === 3 ? 160 : 80)}`);
 }
 
 function identityFromPitch(pitch: string): string {
-  const match = pitch.match(/(?:我是|身为|作为)([^，。！？、\s]{1,8})/);
+  const match = pitch.match(/(?:我是|身为|作为|I am|I'm|as an?)\s*([^，。！？、\s.]{1,16})/i);
   const word = match?.[1]?.trim() ?? "";
   if (!word || /[0-9]/.test(word)) return "";
   return word;
@@ -233,7 +242,7 @@ export async function move(dir: string): Promise<void> {
   const who = mustPlayer();
   if (!who) return;
   if (who.mode === "combat") {
-    journal("还在打。", who.steps);
+    journal(t("log.fightStill"), who.steps);
     return;
   }
   const step = STEP[dir];
@@ -249,13 +258,13 @@ export async function move(dir: string): Promise<void> {
     return;
   }
   if (tiles[ny]?.[nx] === "+") {
-    journal("走不过去。", who.steps);
+    journal(t("log.blocked"), who.steps);
     return;
   }
   const mob = monsterAt(region.id, nx, ny, who.steps);
   if (mob) {
     if (mob.final_boss && !hasFinalKey(who.world_id)) {
-      journal("这间屋子锁着。要先拿到钥匙。", who.steps);
+      journal(t("log.locked"), who.steps);
       return;
     }
     if (worldScaled(who.world_id)) {
@@ -265,7 +274,7 @@ export async function move(dir: string): Promise<void> {
     } else {
       run("UPDATE player SET mode = 'combat', focus_id = ? WHERE id = 1", mob.id);
     }
-    journal(`${mob.name}${mob.verb}了上来。`, who.steps);
+    journal(t("log.engage", { name: shown("monsters", mob.id) || mob.name, verb: currentLang() === "en" ? t("verb.lunge") : mob.verb }), who.steps);
     await mark("fight");
     return;
   }
@@ -295,15 +304,15 @@ export async function talk(saying: string): Promise<void> {
   if (!npc) return;
   const line = saying.trim();
   if (!line) return;
-  journal(`你：${line}`, who.steps);
+  journal(t("log.you", { line }), who.steps);
   const answer = await askNpc(npc, who, line);
   if (!answer) {
     journal(await silenceLine(npc, who.world_id), who.steps);
     return;
   }
-  journal(`${npc.name}：${answer.say}`, who.steps);
-  keepLine(npc.id, "你", line, who.steps);
-  keepLine(npc.id, npc.name, answer.say, who.steps);
+  journal(`${shown("npcs", npc.id) || npc.name}${currentLang() === "en" ? ": " : "："}${answer.say}`, who.steps);
+  keepLine(npc.id, t("speaker.you"), line, who.steps);
+  keepLine(npc.id, shown("npcs", npc.id) || npc.name, answer.say, who.steps);
   if (answer.memory) {
     run(
       "INSERT INTO npc_memories (id, npc_id, text, step) VALUES (?, ?, ?, ?)",
@@ -317,7 +326,7 @@ export async function talk(saying: string): Promise<void> {
   const turns = npc.talk_turns + 1;
   if (turns % 6 === 0) await reflect(npc, who);
   progressTalk(npc.id);
-  event(here()?.id, `${npc.name}和你说了话。`);
+  event(here()?.id, t("log.talked", { name: shown("npcs", npc.id) || npc.name }));
   await mark("talk");
 }
 
@@ -374,7 +383,7 @@ async function leave(edge: Edge): Promise<void> {
   );
   await land(world.id, nx, ny, oppositeEdge(edge), edge === "E" || edge === "W" ? who.y : who.x, region.local_w, region.local_h);
   const arrivedName = get<{ name: string }>("SELECT name FROM regions WHERE world_id = ? AND x = ? AND y = ?", world.id, nx, ny)?.name;
-  setArrive(arrivedName ? `走进${arrivedName}` : dest?.name ? `走进${dest.name}` : "走进旁边那一格");
+  setArrive(arrivedName ? t("log.arrive", { name: arrivedName }) : dest?.name ? t("log.arrive", { name: dest.name }) : t("log.arriveCell"));
   clearPlayNote();
 }
 
@@ -398,7 +407,7 @@ async function cross(edge: Edge, who: Player, world: World, region: Region): Pro
       destId = seam.a_world;
       landEdge = seam.a_edge as Edge;
     } else {
-      destId = await createWorld(`${world.pitch}\n从${world.name}的边境过来。`, borderNote(world, edge));
+      destId = await createWorld(t("cross.pitch", { pitch: world.pitch, name: shown("worlds", world.id) || world.name }), borderNote(world, edge));
       created = true;
       run("INSERT INTO seams (id, a_world, a_edge, b_world, b_edge) VALUES (?, ?, ?, ?, ?)", nid(), world.id, edge, destId, landEdge);
     }
@@ -409,11 +418,11 @@ async function cross(edge: Edge, who: Player, world: World, region: Region): Pro
     bindCrossWorld(world.id, edge, destId, created);
     await generateRegion(destId, rx, ry);
     bindDestSteps(destId, { x: rx, y: ry });
-    run("UPDATE worlds SET sighting = ? WHERE id = ?", `${region.name}：${sightOf(region.id)}`.slice(0, 120), world.id);
-    journal(`你走出了${world.name}。`, who.steps);
+    run("UPDATE worlds SET sighting = ? WHERE id = ?", `${shown("regions", region.id) || region.name}${currentLang() === "en" ? ": " : "："}${sightOf(region.id)}`.slice(0, 120), world.id);
+    journal(t("log.leftWorld", { name: shown("worlds", world.id) || world.name }), who.steps);
     await land(destId, rx, ry, landEdge, edge === "E" || edge === "W" ? who.y : who.x, region.local_w, region.local_h);
     settleCrossWalk(world.id, edge);
-    setArrive(created ? "从边境到了另一片地方" : `走进${worldOf(destId)?.name || "另一片地方"}`);
+    setArrive(created ? t("gen.crossed") : t("log.arrive", { name: shown("worlds", destId) || worldOf(destId)?.name || t("log.otherLand") }));
     await mark("cross");
     clearPlayNote();
   } catch (error) {
@@ -455,10 +464,10 @@ async function arrived(): Promise<void> {
   reviveRegion(region.id);
   reviveQuestTargets();
   pulseSave();
-  const been = get<{ id: string }>("SELECT id FROM region_events WHERE region_id = ? AND text LIKE '你到了%' LIMIT 1", region.id);
+  const been = get<{ id: string }>("SELECT id FROM region_events WHERE region_id = ? AND (text LIKE '你到了%' OR text LIKE 'You reached%') LIMIT 1", region.id);
   if (!been) {
-    event(region.id, `你到了${region.name}。`);
-    journal(`你到了${region.name}。`, who.steps);
+    event(region.id, t("log.arrived", { name: shown("regions", region.id) || region.name }));
+    journal(t("log.arrived", { name: shown("regions", region.id) || region.name }), who.steps);
   }
   hear(region);
   applyRules(region.id, who.rx, who.ry);
@@ -468,27 +477,27 @@ async function arrived(): Promise<void> {
 
 async function touchProp(prop: Prop, who: Player): Promise<boolean> {
   if (prop.layer === "locked" && prop.key_item_id) {
-    const key = get<{ name: string }>("SELECT name FROM items WHERE id = ?", prop.key_item_id);
+    const key = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE id = ?", prop.key_item_id);
     if (!hasItem(prop.key_item_id)) {
-      journal(first(prop.locked_replies, prop.fact || (key?.name ? `锁着。缺的是${key.name}。` : "")), who.steps);
+      journal(first(prop.locked_replies, prop.fact || (key?.name ? t("log.lockNeed", { name: shown("items", key.id) || key.name }) : "")), who.steps);
       await mark("look");
       return true;
     }
     run("UPDATE props SET layer = 'open' WHERE id = ?", prop.id);
     noteDeed("lock_open", prop.key_item_id, who);
     if (prop.opens_obstacle) clearBeside(prop.x, prop.y);
-    journal(first(prop.open_replies, "锁开了。"), who.steps);
-    event(here()?.id, `你打开了${prop.name}。`);
+    journal(first(prop.open_replies, t("log.unlocked")), who.steps);
+    event(here()?.id, t("log.opened", { name: shown("props", prop.id) || prop.name }));
   } else if (prop.heals) {
     run("UPDATE player SET hp = max_hp WHERE id = 1");
-    journal(prop.name ? `${prop.name}让你的体力回来了。` : "体力回来了。", who.steps);
+    journal(prop.name ? t("log.healed", { name: shown("props", prop.id) || prop.name }) : t("log.healedPlain"), who.steps);
     progressRest(here()?.id ?? "");
     await mark("look");
     return true;
   } else if (prop.is_loot && !prop.loot_taken && prop.loot_item_id) {
     pickup(prop);
   } else if (prop.layer !== "open") {
-    journal(first(prop.replies, prop.fact || "没什么特别的。"), who.steps);
+    journal(first(prop.replies, prop.fact || t("log.nothing")), who.steps);
     await mark("look");
     return true;
   }
@@ -497,35 +506,65 @@ async function touchProp(prop: Prop, who: Player): Promise<boolean> {
 
 async function greeting(npc: Npc, worldId: string | null): Promise<string> {
   const warmth = warmthOf(npc);
+  const name = shown("npcs", npc.id) || npc.name;
   const fallback =
     warmth === "cold"
-      ? `${npc.name}：你还来做什么。`
+      ? t("greet.cold", { name })
       : warmth === "known"
-        ? `${npc.name}：又见面了。`
-        : `${npc.name}：我是${npc.name}。`;
+        ? t("greet.known", { name })
+        : t("greet.new", { name });
   const tone = worldTone(worldId);
   const relation =
-    warmth === "cold" ? "冷淡，对玩家不高兴或记仇" : warmth === "known" ? "打过交道，不算陌生" : "刚见面的陌生人";
+    currentLang() === "en"
+      ? warmth === "cold"
+        ? "cold, displeased or holding a grudge"
+        : warmth === "known"
+          ? "has dealt with the player, not a stranger"
+          : "a stranger just met"
+      : warmth === "cold"
+        ? "冷淡，对玩家不高兴或记仇"
+        : warmth === "known"
+          ? "打过交道，不算陌生"
+          : "刚见面的陌生人";
   const data = await completeJsonSoft(
-    "按这个人的人设、地方调子，以及和玩家的关系，说一句见面时先开口的话。不要默认成客服式「有什么需要我帮忙」；商人可以顺带提买卖，普通人按身份自己开口。短。不要给东西，不要新编人名地名。只返回 JSON：{\"say\":\"\"}。",
-    `${tone}\n说话的人：${npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。绝不：${npc.never}\n和玩家的关系：${relation}\n看法：${npc.opinion || "还没有"}\n是否卖东西：${npc.shop ? "是" : "否"}\n会当众说：${npc.public_line || "无"}\n外貌：${seenLine(npc) || "平常"}`,
+    currentLang() === "en"
+      ? "In this person's voice and the local tone, say one short greeting. Do not default to customer-service offers. A merchant may mention trade. Do not give items or invent names. Write in English. Return only JSON: {\"say\":\"\"}."
+      : "按这个人的人设、地方调子，以及和玩家的关系，说一句见面时先开口的话。不要默认成客服式「有什么需要我帮忙」；商人可以顺带提买卖，普通人按身份自己开口。短。不要给东西，不要新编人名地名。只返回 JSON：{\"say\":\"\"}。",
+    currentLang() === "en"
+      ? `${tone}\nSpeaker: ${name}, ${npc.role}. Voice: ${npc.voice}. Cares: ${npc.cares}. Never: ${npc.never}\nRelation to the player: ${relation}\nOpinion: ${npc.opinion || "none yet"}\nSells things: ${npc.shop ? "yes" : "no"}\nWould say in public: ${npc.public_line || "none"}\nLook: ${seenLine(npc) || "ordinary"}`
+      : `${tone}\n说话的人：${name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。绝不：${npc.never}\n和玩家的关系：${relation}\n看法：${npc.opinion || "还没有"}\n是否卖东西：${npc.shop ? "是" : "否"}\n会当众说：${npc.public_line || "无"}\n外貌：${seenLine(npc) || "平常"}`,
   );
   const say = data && typeof data === "object" ? text((data as { say?: unknown }).say, "") : "";
-  if (!say || /给你|获得|新任务|任务完成/.test(say)) return fallback;
-  return `${npc.name}：${say.slice(0, 80)}`;
+  if (!say || /给你|获得|新任务|任务完成|give you|quest complete/i.test(say)) return fallback;
+  return `${name}${currentLang() === "en" ? ": " : "："}${say.slice(0, 80)}`;
 }
 
 async function silenceLine(npc: Npc, worldId: string | null): Promise<string> {
-  const fallback = "对方看着你，没有接话。";
+  const fallback = t("greet.silence");
   const warmth = warmthOf(npc);
   const tone = worldTone(worldId);
-  const mood = warmth === "cold" ? "冷淡" : warmth === "known" ? "熟一点但仍可能不接话" : "陌生";
+  const mood =
+    currentLang() === "en"
+      ? warmth === "cold"
+        ? "cold"
+        : warmth === "known"
+          ? "a little familiar, still may not answer"
+          : "a stranger"
+      : warmth === "cold"
+        ? "冷淡"
+        : warmth === "known"
+          ? "熟一点但仍可能不接话"
+          : "陌生";
   const data = await completeJsonSoft(
-    "对方没接话。用旁白写一句短观察，贴合这个人、地方调子和关系。不要替对方说话太长，不要给东西。只返回 JSON：{\"line\":\"\"}。",
-    `${tone}\n对方：${npc.name}，${npc.role}。口气：${npc.voice}。关系：${mood}`,
+    currentLang() === "en"
+      ? "They did not answer. Write one short narrator observation that fits this person, tone, and relation. Do not give items. Write in English. Return only JSON: {\"line\":\"\"}."
+      : "对方没接话。用旁白写一句短观察，贴合这个人、地方调子和关系。不要替对方说话太长，不要给东西。只返回 JSON：{\"line\":\"\"}。",
+    currentLang() === "en"
+      ? `${tone}\nOther: ${shown("npcs", npc.id) || npc.name}, ${npc.role}. Voice: ${npc.voice}. Relation: ${mood}`
+      : `${tone}\n对方：${npc.name}，${npc.role}。口气：${npc.voice}。关系：${mood}`,
   );
   const line = data && typeof data === "object" ? text((data as { line?: unknown }).line, "") : "";
-  if (!line || /给你|获得|新任务|任务完成/.test(line)) return fallback;
+  if (!line || /给你|获得|新任务|任务完成|give you|quest complete/i.test(line)) return fallback;
   return line.slice(0, 80);
 }
 
@@ -536,11 +575,21 @@ function warmthOf(npc: Npc): "cold" | "known" | "stranger" {
 }
 
 function seenLine(npc: Npc): string {
-  const sex = npc.sex === "女" ? "女人" : npc.sex === "男" ? "男人" : "";
-  const who = `${npc.age || ""}${sex}`;
-  if (npc.look && who) return `你看见一个${who}，${npc.look}`;
-  if (npc.look) return `你看见${npc.look}`;
-  if (who) return `你看见一个${who}。`;
+  const sex = npc.sex === "女" ? t("seen.woman") : npc.sex === "男" ? t("seen.man") : "";
+  const age =
+    npc.age === "少年"
+      ? t("age.youth")
+      : npc.age === "青年"
+        ? t("age.young")
+        : npc.age === "中年"
+          ? t("age.mid")
+          : npc.age === "年老"
+            ? t("age.old")
+            : npc.age || "";
+  const who = currentLang() === "en" ? [age, sex].filter(Boolean).join(" ") : `${age}${sex}`;
+  if (npc.look && who) return t("seen.lookWho", { who, look: npc.look });
+  if (npc.look) return t("seen.look", { look: npc.look });
+  if (who) return t("seen.who", { who });
   return "";
 }
 
@@ -559,7 +608,7 @@ function propUseful(prop: Prop): boolean {
   if (prop.layer === "locked" || prop.key_item_id) return true;
   if (prop.item_id) return true;
   const fact = prop.fact.trim();
-  return Boolean(fact && fact !== "没什么特别的。" && fact !== "没什么特别的");
+  return Boolean(fact && fact !== "没什么特别的。" && fact !== "没什么特别的" && fact !== "Nothing special." && fact !== "Nothing special");
 }
 
 function takeLootHere(): void {
@@ -574,8 +623,8 @@ function pickup(prop: Prop): void {
   if (!prop.loot_item_id) return;
   giveItem(prop.loot_item_id);
   run("UPDATE props SET loot_taken = 1 WHERE id = ?", prop.id);
-  const item = get<{ name: string; kind: string }>("SELECT name, kind FROM items WHERE id = ?", prop.loot_item_id);
-  journal(item?.name ? `你捡到${item.name}。` : "地上有一件能捡的东西。", player()?.steps ?? 0);
+  const item = get<{ id: string; name: string; kind: string }>("SELECT id, name, kind FROM items WHERE id = ?", prop.loot_item_id);
+  journal(item?.name ? t("log.picked", { name: shown("items", item.id) || item.name }) : t("log.pickPlain"), player()?.steps ?? 0);
   if (item?.kind === "key") noteDeed("has_item", prop.loot_item_id, player());
 }
 
@@ -587,17 +636,17 @@ function isFightAction(action: string): boolean {
 }
 
 function readSwing(who: Player, action: string): Swing | null {
-  if (action === "attack") return { kind: "attack", cost: 0, label: "打" };
-  if (action === "food") return { kind: "eat", cost: 0, label: "吃" };
-  if (action === "flee") return { kind: "flee", cost: 0, label: "退" };
-  if (action === "charge") return who.charge_name ? { kind: "charge", cost: 0, label: who.charge_name } : null;
+  if (action === "attack") return { kind: "attack", cost: 0, label: t("act.attack") };
+  if (action === "food") return { kind: "eat", cost: 0, label: t("act.food") };
+  if (action === "flee") return { kind: "flee", cost: 0, label: t("act.flee") };
+  if (action === "charge") return who.charge_name ? { kind: "charge", cost: 0, label: shown("player", 1, "charge_name") || who.charge_name } : null;
   if (action === "skill:x") {
     const extra = wornSkill(who);
     if (!extra || !isEffect(extra.effect)) return null;
     return { kind: extra.effect, cost: extra.cost || effectCost(extra.effect), label: extra.name };
   }
   if (action !== "skill:a" && action !== "skill:b") return null;
-  const name = action === "skill:a" ? who.skill_a_name : who.skill_b_name;
+  const name = action === "skill:a" ? shown("player", 1, "skill_a_name") || who.skill_a_name : shown("player", 1, "skill_b_name") || who.skill_b_name;
   const effect = action === "skill:a" ? who.skill_a_effect : who.skill_b_effect;
   const cost = action === "skill:a" ? who.skill_a_cost : who.skill_b_cost;
   if (!name || !isEffect(effect)) return null;
@@ -612,7 +661,7 @@ function wear(itemId: string): void {
   const column = item.kind === "weapon" ? "worn_weapon" : item.kind === "armor" ? "worn_armor" : item.kind === "trinket" ? "worn_trinket" : "";
   if (!column) return;
   run(`UPDATE player SET ${column} = ? WHERE id = 1`, item.id);
-  journal(`你带上${item.name}。`, who.steps);
+  journal(t("log.wore", { name: shown("items", item.id) || item.name }), who.steps);
 }
 
 function unwear(slot: string): void {
@@ -621,7 +670,7 @@ function unwear(slot: string): void {
   const column = slot === "hand" ? "worn_weapon" : slot === "body" ? "worn_armor" : slot === "wear" ? "worn_trinket" : "";
   if (!column) return;
   run(`UPDATE player SET ${column} = '' WHERE id = 1`);
-  journal("你卸了下来。", who.steps);
+  journal(t("log.unwore"), who.steps);
 }
 
 function clearWorn(who: Player, itemId: string): void {
@@ -654,8 +703,8 @@ function wearDown(who: Player): void {
   if (!worldScaled(who.world_id)) return;
   for (const id of [who.worn_weapon, who.worn_armor, who.worn_trinket]) {
     if (!id) continue;
-    const item = get<{ name: string; durability: number; affix: string }>(
-      "SELECT name, durability, affix FROM items WHERE id = ?",
+    const item = get<{ id: string; name: string; durability: number; affix: string }>(
+      "SELECT id, name, durability, affix FROM items WHERE id = ?",
       id,
     );
     if (!item || item.durability <= 0 || item.affix === "steady") continue;
@@ -665,7 +714,7 @@ function wearDown(who: Player): void {
     const held = get<{ qty: number }>("SELECT qty FROM inventory WHERE item_id = ?", id);
     if (held) takeItem(id, held.qty);
     clearWorn(who, id);
-    journal(`${item.name}坏了。`, who.steps);
+    journal(t("log.broke", { name: shown("items", item.id) || item.name }), who.steps);
   }
 }
 
@@ -678,13 +727,13 @@ function bite(who: Player): boolean {
     "SELECT items.id AS id, items.name AS name, items.heal AS heal FROM inventory JOIN items ON items.id = inventory.item_id WHERE items.kind = 'food' AND inventory.qty > 0 LIMIT 1",
   );
   if (!food) {
-    journal("没有能吃的。", who.steps);
+    journal(t("log.noFood"), who.steps);
     return false;
   }
   takeItem(food.id, 1);
   const gain = Math.max(0, food.heal);
   run("UPDATE player SET hp = ? WHERE id = 1", Math.min(who.max_hp, who.hp + gain));
-  journal(`你吃了${food.name}。体力回来了${gain}。`, who.steps);
+  journal(t("log.ate", { name: shown("items", food.id) || food.name, gain }), who.steps);
   return true;
 }
 
@@ -696,34 +745,34 @@ async function exchange(action: string): Promise<void> {
   const mine = readSwing(who, action);
   if (!mine) return;
   const starved = mine.cost > 0 && who.mp < mine.cost;
-  if (starved) journal("蓝不够。", who.steps);
+  if (starved) journal(t("log.noMp"), who.steps);
   const foe = mob.max_mp > 0 && (mob.skill_a_name || mob.skill_b_name) ? await chooseFoe(mob, who) : "attack";
   const notes: string[] = [];
   if (mine.kind === "flee") {
     const roll = mulberry32(hashSeed(`flee:${mob.id}:${Date.now()}`))();
     if (roll < 0.5) {
-      run("UPDATE player SET mode = 'explore', focus_id = NULL, last_fight = ? WHERE id = 1", "你退开了。");
-      journal("你退开了。", who.steps);
+      run("UPDATE player SET mode = 'explore', focus_id = NULL, last_fight = ? WHERE id = 1", t("log.fled"));
+      journal(t("log.fled"), who.steps);
       return;
     }
-    journal("没退开。", who.steps);
-    notes.push("你没退开。");
+    journal(t("log.noFlee"), who.steps);
+    notes.push(t("log.noFlee"));
   }
   if (!starved && mine.kind === "eat" && !bite(who)) return;
-  if (!starved && mine.kind === "eat") notes.push("你吃了东西。");
+  if (!starved && mine.kind === "eat") notes.push(t("log.ateOnce"));
   if (!starved && (mine.kind === "attack" || mine.kind === "heavy" || mine.kind === "sure")) {
     spendMp(mine.cost);
     const killed = await hitMob(player() ?? who, mob, mine.kind, foeGuards(mob, foe), mine.kind === "attack" ? "" : mine.label);
     if (killed) {
       wearDown(who);
-      run("UPDATE player SET last_fight = ? WHERE id = 1", `你打倒了${mob.name}。`);
+      run("UPDATE player SET last_fight = ? WHERE id = 1", t("log.down", { name: shown("monsters", mob.id) || mob.name }));
       return;
     }
-    notes.push(mine.kind === "attack" ? "你打了一下。" : `你用了${mine.label}。`);
+    notes.push(mine.kind === "attack" ? t("log.struck") : t("log.used", { label: mine.label }));
   }
   if (!starved && mine.kind === "guard") {
     spendMp(mine.cost);
-    const line = `你用${mine.label}。`;
+    const line = t("log.used", { label: mine.label });
     journal(line, who.steps);
     notes.push(line);
   }
@@ -731,7 +780,7 @@ async function exchange(action: string): Promise<void> {
     const fresh = player() ?? who;
     const added = Math.max(0, Math.min(CHARGE_GAIN, effectiveMaxMp(fresh) - fresh.mp));
     run("UPDATE player SET mp = mp + ? WHERE id = 1", added);
-    const line = `你用${mine.label}。力气回来了${added}。`;
+    const line = t("log.chargeYou", { label: mine.label, n: added });
     journal(line, who.steps);
     notes.push(line);
   }
@@ -751,15 +800,19 @@ async function chooseFoe(mob: Mob, who: Player): Promise<FoeAct> {
   const offline = legal[hashSeed(`${mob.id}:${mob.hp}:${mob.mp}`) % legal.length] ?? "attack";
   const listed = legal
     .map((id) => {
-      if (id === "a") return `a=${mob.skill_a_name}`;
-      if (id === "b") return `b=${mob.skill_b_name}`;
-      if (id === "charge") return `charge=${mob.charge_name}`;
-      return "attack=普通攻击";
+      if (id === "a") return `a=${shown("monsters", mob.id, "skill_a_name") || mob.skill_a_name}`;
+      if (id === "b") return `b=${shown("monsters", mob.id, "skill_b_name") || mob.skill_b_name}`;
+      if (id === "charge") return `charge=${shown("monsters", mob.id, "charge_name") || mob.charge_name}`;
+      return currentLang() === "en" ? "attack=plain attack" : "attack=普通攻击";
     })
-    .join("、");
+    .join(currentLang() === "en" ? ", " : "、");
   const data = await completeJsonSoft(
-    "只替这只怪选一个它付得起的动作。你不知道对方这一下要做什么。只返回 JSON：{\"act\":\"\"}。act 必须是清单里的编号。不要起新名字，不要改伤害。",
-    `它叫${mob.name}。性子：${mob.temperament || "没有"}。\n它的体力 ${mob.hp}/${mob.max_hp}，蓝 ${mob.mp}/${mob.max_mp}。\n对方体力 ${who.hp}/${who.max_hp}，蓝 ${who.mp}/${effectiveMaxMp(who) || who.mp}。\n上一回合：${who.last_fight || "还没交过手。"}\n付得起的动作：${listed}`,
+    currentLang() === "en"
+      ? "Pick one action this monster can afford. You do not know what the other side will do. Return only JSON: {\"act\":\"\"}. act must be an id from the list. Do not invent names or change damage."
+      : "只替这只怪选一个它付得起的动作。你不知道对方这一下要做什么。只返回 JSON：{\"act\":\"\"}。act 必须是清单里的编号。不要起新名字，不要改伤害。",
+    currentLang() === "en"
+      ? `It is called ${shown("monsters", mob.id) || mob.name}. Temper: ${mob.temperament || "none"}.\nIts HP ${mob.hp}/${mob.max_hp}, MP ${mob.mp}/${mob.max_mp}.\nOther HP ${who.hp}/${who.max_hp}, MP ${who.mp}/${effectiveMaxMp(who) || who.mp}.\nLast round: ${who.last_fight || "no fight yet."}\nAffordable actions: ${listed}`
+      : `它叫${mob.name}。性子：${mob.temperament || "没有"}。\n它的体力 ${mob.hp}/${mob.max_hp}，蓝 ${mob.mp}/${mob.max_mp}。\n对方体力 ${who.hp}/${who.max_hp}，蓝 ${who.mp}/${effectiveMaxMp(who) || who.mp}。\n上一回合：${who.last_fight || "还没交过手。"}\n付得起的动作：${listed}`,
   );
   const act = data && typeof data === "object" ? text((data as { act?: unknown }).act, "") : "";
   if (act === "attack" || act === "a" || act === "b" || act === "charge") {
@@ -779,13 +832,13 @@ function legalFoe(mob: Mob): FoeAct[] {
 async function hitMob(who: Player, mob: Mob, effect: "attack" | Effect, foeGuard: boolean, label: string): Promise<boolean> {
   const roll = mulberry32(hashSeed(`${mob.id}:${who.steps}:${Date.now()}:${effect}`))();
   if (roll >= hitChance(effect)) {
-    journal(label ? `你用${label}，没打中。` : "你没打中。", who.steps);
+    journal(label ? t("log.missNamed", { label }) : t("log.miss"), who.steps);
     return false;
   }
   let dmg = Math.max(1, Math.round(playerPower(who) * damageFactor(effect)));
   if (foeGuard) dmg = Math.floor(dmg / 2);
   const left = mob.hp - dmg;
-  journal(label ? `你用${label}打中了${mob.name}。` : `你打中了${mob.name}。`, who.steps);
+  journal(label ? t("log.hitNamed", { label, name: shown("monsters", mob.id) || mob.name }) : t("log.hit", { name: shown("monsters", mob.id) || mob.name }), who.steps);
   if (left <= 0) {
     await defeat(mob, who);
     return true;
@@ -802,18 +855,22 @@ async function applyFoe(mob: Mob, act: FoeAct, playerGuard: boolean): Promise<st
   if (act === "charge" && fresh.charge_name) {
     const added = Math.max(0, Math.min(CHARGE_GAIN, fresh.max_mp - fresh.mp));
     run("UPDATE monsters SET mp = mp + ? WHERE id = ?", added, fresh.id);
-    const line = `${fresh.name}用${fresh.charge_name}。力气回来了${added}。`;
+    const line = t("log.chargeFoe", {
+      name: shown("monsters", fresh.id) || fresh.name,
+      label: shown("monsters", fresh.id, "charge_name") || fresh.charge_name,
+      n: added,
+    });
     journal(line, who.steps);
     return line;
   }
   if (act === "a" || act === "b") {
     const effect = act === "a" ? fresh.skill_a_effect : fresh.skill_b_effect;
-    const name = act === "a" ? fresh.skill_a_name : fresh.skill_b_name;
+    const name = act === "a" ? shown("monsters", fresh.id, "skill_a_name") || fresh.skill_a_name : shown("monsters", fresh.id, "skill_b_name") || fresh.skill_b_name;
     const cost = act === "a" ? fresh.skill_a_cost : fresh.skill_b_cost;
     if (isEffect(effect) && name && fresh.mp >= cost) {
       run("UPDATE monsters SET mp = mp - ? WHERE id = ?", cost, fresh.id);
       if (effect === "guard") {
-        const line = `${fresh.name}用${name}。`;
+        const line = t("log.foeGuard", { name: shown("monsters", fresh.id) || fresh.name, label: name });
         journal(line, who.steps);
         return line;
       }
@@ -826,7 +883,9 @@ async function applyFoe(mob: Mob, act: FoeAct, playerGuard: boolean): Promise<st
 async function foeHit(mob: Mob, who: Player, effect: "attack" | Effect, name: string, playerGuard: boolean): Promise<string> {
   const roll = effect === "attack" ? 0 : mulberry32(hashSeed(`foe:${mob.id}:${who.steps}:${Date.now()}:${effect}`))();
   if (effect !== "attack" && roll >= hitChance(effect)) {
-    const line = name ? `${mob.name}用${name}，没打中。` : `${mob.name}没打中。`;
+    const line = name
+      ? t("log.foeMissNamed", { name: shown("monsters", mob.id) || mob.name, label: name })
+      : t("log.foeMiss", { name: shown("monsters", mob.id) || mob.name });
     journal(line, who.steps);
     return line;
   }
@@ -834,7 +893,9 @@ async function foeHit(mob: Mob, who: Player, effect: "attack" | Effect, name: st
   if (playerGuard) raw = Math.floor(raw / 2);
   const dmg = soften(raw, who);
   const hp = who.hp - dmg;
-  const line = name ? `${mob.name}用${name}打中了你。` : `${mob.name}${mob.verb}中了你。`;
+  const line = name
+    ? t("log.foeNamedHit", { name: shown("monsters", mob.id) || mob.name, label: name })
+    : t("log.foeHit", { name: shown("monsters", mob.id) || mob.name, verb: currentLang() === "en" ? t("verb.lunge") : mob.verb });
   if (hp <= 0) {
     journal(line, who.steps);
     await die(mob, who);
@@ -854,14 +915,14 @@ async function attack(): Promise<void> {
     const dmg = weapon() ? 4 : 2;
     const left = mob.hp - dmg;
     if (left <= 0) {
-      journal(`你打倒了${mob.name}。`, who.steps);
+      journal(t("log.down", { name: shown("monsters", mob.id) || mob.name }), who.steps);
       await defeat(mob, who);
       return;
     }
     run("UPDATE monsters SET hp = ? WHERE id = ?", left, mob.id);
-    journal(`你打中了${mob.name}。`, who.steps);
+    journal(t("log.hit", { name: shown("monsters", mob.id) || mob.name }), who.steps);
   } else {
-    journal("你没打中。", who.steps);
+    journal(t("log.miss"), who.steps);
   }
   await strike(mob);
 }
@@ -872,14 +933,14 @@ async function eat(): Promise<void> {
     "SELECT items.id AS id, items.name AS name, items.heal AS heal FROM inventory JOIN items ON items.id = inventory.item_id WHERE items.kind = 'food' AND inventory.qty > 0 LIMIT 1",
   );
   if (!who || !food) {
-    journal("没有能吃的。", who?.steps ?? 0);
+    journal(t("log.noFood"), who?.steps ?? 0);
     return;
   }
   takeItem(food.id, 1);
   const gain = Math.max(0, food.heal);
   const hp = Math.min(who.max_hp, who.hp + gain);
   run("UPDATE player SET hp = ? WHERE id = 1", hp);
-  journal(`你吃了${food.name}。体力回来了${gain}。`, who.steps);
+  journal(t("log.ate", { name: shown("items", food.id) || food.name, gain }), who.steps);
   const mob = who.focus_id ? get<Mob>("SELECT * FROM monsters WHERE id = ?", who.focus_id) : undefined;
   if (who.mode === "combat" && mob) await strike(mob);
 }
@@ -891,10 +952,10 @@ async function flee(): Promise<void> {
   const roll = mulberry32(hashSeed(`flee:${mob.id}:${Date.now()}`))();
   if (roll < 0.5) {
     run("UPDATE player SET mode = 'explore', focus_id = NULL WHERE id = 1");
-    journal("你退开了。", who.steps);
+    journal(t("log.fled"), who.steps);
     return;
   }
-  journal("没退开。", who.steps);
+  journal(t("log.noFlee"), who.steps);
   await strike(mob);
 }
 
@@ -903,7 +964,7 @@ async function defeat(mob: Mob, who: Player): Promise<void> {
   run("UPDATE monsters SET hp = 0 WHERE id = ?", mob.id);
   const gold = mob.gold_min + Math.floor(Math.random() * Math.max(1, mob.gold_max - mob.gold_min + 1));
   run("UPDATE player SET gold = gold + ?, mode = 'explore', focus_id = NULL WHERE id = 1", gold);
-  journal(`你拿到${gold}钱。`, who.steps);
+  journal(t("log.goldGot", { gold }), who.steps);
   if (mob.loot_item_id && !mob.key_dropped && region) {
     const item = get<{ name: string }>("SELECT name FROM items WHERE id = ?", mob.loot_item_id);
     if (item?.name) {
@@ -915,8 +976,8 @@ async function defeat(mob: Mob, who: Player): Promise<void> {
         mob.x,
         mob.y,
         item.name,
-        "掉在地上。",
-        JSON.stringify(["掉在地上。"]),
+        t("log.dropped"),
+        JSON.stringify([t("log.dropped")]),
         mob.loot_item_id,
       );
       run("UPDATE monsters SET key_dropped = 1 WHERE id = ?", mob.id);
@@ -935,14 +996,14 @@ async function defeat(mob: Mob, who: Player): Promise<void> {
         mob.x,
         mob.y,
         dropped.name,
-        "掉在地上。",
-        JSON.stringify(["掉在地上。"]),
+        t("log.dropped"),
+        JSON.stringify([t("log.dropped")]),
         itemId,
       );
     }
   }
   noteDeed("monster_dead", mob.id, who);
-  event(region?.id, `你打倒了${mob.name}。`);
+  event(region?.id, t("log.down", { name: shown("monsters", mob.id) || mob.name }));
   if (region) {
     const quests = all<Quest>("SELECT * FROM quests WHERE status = 'active' AND target_ref = ?", region.id);
     for (const quest of quests) {
@@ -960,28 +1021,31 @@ async function strike(mob: Mob): Promise<void> {
     return;
   }
   run("UPDATE player SET hp = ? WHERE id = 1", hp);
-  journal(`${mob.name}${mob.verb}中了你。`, who.steps);
+  journal(t("log.foeHit", { name: shown("monsters", mob.id) || mob.name, verb: currentLang() === "en" ? t("verb.lunge") : mob.verb }), who.steps);
 }
 
 // 死了不删进度。人回到这座世界的第一座城，血回满，钱丢掉一半。钥匙和任务留着。
 async function die(mob: Mob, who: Player): Promise<void> {
-  const fell = here()?.name ?? "";
+  const fell = here() ? shown("regions", here()!.id) || here()!.name : "";
   const lost = Math.floor(who.gold / 2);
   if (mob.boss) run("UPDATE monsters SET hp = max_hp WHERE id = ?", mob.id);
-  const town = who.world_id
+  const start = who.world_id ? startSpot(who.world_id) : undefined;
+  const town = who.world_id && start
     ? get<{ x: number; y: number; name: string }>(
-        "SELECT x, y, name FROM regions WHERE world_id = ? AND biome = 'town' ORDER BY y, x LIMIT 1",
+        "SELECT x, y, name FROM regions WHERE world_id = ? AND x = ? AND y = ?",
         who.world_id,
+        start.x,
+        start.y,
       )
     : undefined;
   if (!who.world_id || !town) {
     run("UPDATE player SET hp = 1, gold = gold - ?, mode = 'explore', focus_id = NULL WHERE id = 1", lost);
-    journal(fell ? `你倒在${fell}，钱少了${lost}。` : `你倒下去了，钱少了${lost}。`, who.steps);
+    journal(fell ? t("log.fellThere", { place: fell, lost }) : t("log.fell", { lost }), who.steps);
     return;
   }
   await generateRegion(who.world_id, town.x, town.y);
-  const spot = get<{ local_w: number; local_h: number }>(
-    "SELECT local_w, local_h FROM regions WHERE world_id = ? AND x = ? AND y = ?",
+  const spot = get<{ id: string; local_w: number; local_h: number }>(
+    "SELECT id, local_w, local_h FROM regions WHERE world_id = ? AND x = ? AND y = ?",
     who.world_id,
     town.x,
     town.y,
@@ -997,7 +1061,8 @@ async function die(mob: Mob, who: Player): Promise<void> {
     x,
     y,
   );
-  journal(fell ? `你倒在${fell}。醒来时在${town.name}，钱少了${lost}。` : `你醒来时在${town.name}，钱少了${lost}。`, who.steps);
+  const townName = (spot?.id ? shown("regions", spot.id) : "") || town.name;
+  journal(fell ? t("log.wokeThere", { place: fell, town: townName, lost }) : t("log.woke", { town: townName, lost }), who.steps);
 }
 
 async function buy(itemId: string): Promise<void> {
@@ -1009,12 +1074,12 @@ async function buy(itemId: string): Promise<void> {
   if (!item) return;
   const price = item.price > 0 ? item.price : priceOf(item.kind, worldScaled(who.world_id));
   if (who.gold < price) {
-    journal("钱不够。", who.steps);
+    journal(t("log.poor"), who.steps);
     return;
   }
   run("UPDATE player SET gold = gold - ? WHERE id = 1", price);
   giveItem(item.id);
-  journal(`你买下${item.name}。`, who.steps);
+  journal(t("log.bought", { name: shown("items", item.id) || item.name }), who.steps);
   pulseSave();
   if (npc.stock_hold) repriceShelf(npc, player()?.gold ?? 0, worldScaled(who.world_id));
   await mark("shop");
@@ -1087,7 +1152,7 @@ async function sell(itemId: string): Promise<void> {
   );
   if (!who || !item || item.kind === "key" || item.kind === "thing") return;
   if (questNeeds(item.id)) {
-    journal("这东西还要拿去给人。", who.steps);
+    journal(t("log.keepQuest"), who.steps);
     return;
   }
   if (!takeItem(item.id, 1)) return;
@@ -1095,7 +1160,7 @@ async function sell(itemId: string): Promise<void> {
   const listed = item.price > 0 ? item.price : priceOf(item.kind, worldScaled(who.world_id));
   const price = Math.max(1, Math.floor(listed / 2));
   run("UPDATE player SET gold = gold + ? WHERE id = 1", price);
-  journal(`你卖掉${item.name}，拿到${price}钱。`, who.steps);
+  journal(t("log.sold", { name: shown("items", item.id) || item.name, price }), who.steps);
 }
 
 async function acceptQuest(id: string): Promise<void> {
@@ -1105,11 +1170,11 @@ async function acceptQuest(id: string): Promise<void> {
   run("UPDATE quests SET status = 'active' WHERE id = ?", id);
   reviveQuestTargets();
   const next = get<Quest>("SELECT * FROM quests WHERE id = ?", id);
-  const brief = next ? liveBrief(next) : "你答应了。";
+  const brief = next ? liveBrief(next) : t("quest.active");
   const spoken = next ? questSay(next) : "";
   if (spoken) journal(spoken, who.steps);
   journal(brief, who.steps);
-  event(here()?.id, `你答应了。${brief}`);
+  event(here()?.id, t("log.accepted", { brief }));
   progressVisit(here()?.id ?? "");
   await mark("quest");
 }
@@ -1122,7 +1187,7 @@ async function turnIn(id: string): Promise<void> {
   if (quest.template === "deliver") {
     const itemId = quest.target_ref.split("|")[0] ?? "";
     if (!itemId || !takeItem(itemId, 1)) {
-      journal("东西不在身上。", who.steps);
+      journal(t("log.noItem"), who.steps);
       return;
     }
   }
@@ -1138,11 +1203,11 @@ async function turnIn(id: string): Promise<void> {
   if (rewardId && reward?.name) giveItem(rewardId);
   const kit = grantTutorialKit(quest, who.world_id);
   noteDeed("quest_done", quest.id, who);
-  const extra = kit.length ? `，还有${kit.join("、")}` : reward?.name ? `，还有${reward.name}` : "";
-  journal(`事情办完了，你拿到${pay}钱${extra}。`, who.steps);
+  const extra = kit.length ? (currentLang() === "en" ? `, and ${kit.join(", ")}` : `，还有${kit.join("、")}`) : reward?.name ? (currentLang() === "en" ? `, and ${shown("items", rewardId || "") || reward.name}` : `，还有${reward.name}`) : "";
+  journal(t("log.paid", { pay, extra }), who.steps);
   const npc = who.focus_id ? get<Npc>("SELECT * FROM npcs WHERE id = ?", who.focus_id) : undefined;
-  const said = npc ? await doneLine(npc, quest, who.world_id) : "事情办完了。";
-  if (npc) journal(`${npc.name}：${said}`, who.steps);
+  const said = npc ? await doneLine(npc, quest, who.world_id) : t("done.plain");
+  if (npc) journal(`${shown("npcs", npc.id) || npc.name}${currentLang() === "en" ? ": " : "："}${said}`, who.steps);
   const done = get<Quest>("SELECT * FROM quests WHERE id = ?", id) ?? quest;
   advanceChain(done);
   const region = here();
@@ -1166,23 +1231,31 @@ async function turnIn(id: string): Promise<void> {
 async function doneLine(npc: Npc, quest: Quest, worldId: string | null): Promise<string> {
   const tone = worldTone(worldId);
   const data = await completeJsonSoft(
-    "用这个人的口气说一句，这件事办完了。要贴合人设和这片地方的调子。不要再给东西，不要再派新任务，不要新编人名地名。只返回 JSON：{\"say\":\"\"}。",
-    `${tone}\n说话的人：${npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。\n这件事：${questSay(quest)}\n外貌：${seenLine(npc) || "平常"}`,
+    currentLang() === "en"
+      ? "In this person's voice, say the matter is done. Fit the local tone. Do not give items, assign a new quest, or invent names. Write in English. Return only JSON: {\"say\":\"\"}."
+      : "用这个人的口气说一句，这件事办完了。要贴合人设和这片地方的调子。不要再给东西，不要再派新任务，不要新编人名地名。只返回 JSON：{\"say\":\"\"}。",
+    currentLang() === "en"
+      ? `${tone}\nSpeaker: ${shown("npcs", npc.id) || npc.name}, ${npc.role}. Voice: ${npc.voice}. Cares: ${npc.cares}.\nThis matter: ${questSay(quest)}\nLook: ${seenLine(npc) || "ordinary"}`
+      : `${tone}\n说话的人：${npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。\n这件事：${questSay(quest)}\n外貌：${seenLine(npc) || "平常"}`,
   );
   const say = data && typeof data === "object" ? text((data as { say?: unknown }).say, "") : "";
-  if (!say || /给你|获得|新任务|任务完成/.test(say)) return "事情办完了。";
+  if (!say || /给你|获得|新任务|任务完成|give you|quest complete/i.test(say)) return t("done.plain");
   return say.slice(0, 80);
 }
 
 async function wrapGoalDone(quest: Quest, worldId: string, npc?: Npc): Promise<string> {
-  const fallback = "这一带最难对付的已经了结。";
+  const fallback = t("done.wrap");
   const tone = worldTone(worldId);
   const data = await completeJsonSoft(
-    "用旁白写一句短话，说明这片地方的大事已经了结。要贴合调子和这件事的说法。不要发奖励，不要新编人名地名。只返回 JSON：{\"line\":\"\"}。",
-    `${tone}\n大事：${liveBrief(quest)}\n交差的人：${npc ? `${npc.name}，${npc.role}` : "有人"}`,
+    currentLang() === "en"
+      ? "Write one short narrator line that the great matter of this land is settled. Fit the tone. Do not give rewards or invent names. Write in English. Return only JSON: {\"line\":\"\"}."
+      : "用旁白写一句短话，说明这片地方的大事已经了结。要贴合调子和这件事的说法。不要发奖励，不要新编人名地名。只返回 JSON：{\"line\":\"\"}。",
+    currentLang() === "en"
+      ? `${tone}\nGreat matter: ${liveBrief(quest)}\nWho turned it in: ${npc ? `${shown("npcs", npc.id) || npc.name}, ${npc.role}` : "someone"}`
+      : `${tone}\n大事：${liveBrief(quest)}\n交差的人：${npc ? `${npc.name}，${npc.role}` : "有人"}`,
   );
   const line = data && typeof data === "object" ? text((data as { line?: unknown }).line, "") : "";
-  if (!line || /给你|获得|新任务|任务完成/.test(line)) return fallback;
+  if (!line || /给你|获得|新任务|任务完成|give you|quest complete/i.test(line)) return fallback;
   return line.slice(0, 80);
 }
 
@@ -1193,14 +1266,16 @@ function worldTone(worldId: string | null | undefined): string {
     worldId,
   );
   if (!row) return "";
-  return `世界：${row.name}\n开局话：${row.pitch}\n调子：${row.tone}`;
+  return currentLang() === "en"
+    ? `World: ${row.name}\nOpening: ${row.pitch}\nTone: ${row.tone}`
+    : `世界：${row.name}\n开局话：${row.pitch}\n调子：${row.tone}`;
 }
 
 function forget(id: string): void {
   const who = player();
   if (!who?.focus_id || who.mode !== "talk") return;
   run("DELETE FROM npc_memories WHERE id = ? AND npc_id = ?", id, who.focus_id);
-  journal("那一句不再被提起。", who.steps);
+  journal(t("log.forgot"), who.steps);
 }
 
 function keepLine(npcId: string, speaker: string, line: string, step: number): void {
@@ -1215,7 +1290,9 @@ function recentLines(npcId: string): string {
     npcId,
   ).reverse();
   if (!rows.length) return "";
-  return `最近的话：${rows.map((row) => `${row.speaker}：${row.text}`).join(" / ")}`;
+  return currentLang() === "en"
+    ? `Recent lines: ${rows.map((row) => `${row.speaker}: ${row.text}`).join(" / ")}`
+    : `最近的话：${rows.map((row) => `${row.speaker}：${row.text}`).join(" / ")}`;
 }
 
 function clearBeside(x: number, y: number): void {
@@ -1241,9 +1318,9 @@ function betray(id: string): void {
   if (quest.status !== "offered" && quest.status !== "active") return;
   run("UPDATE quests SET status = 'failed' WHERE id = ?", id);
   noteDeed("enemy_of", quest.giver_id, who);
-  const name = get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", quest.giver_id)?.name ?? "";
-  journal(name ? `你和${name}翻了脸。` : "你翻了脸。", who.steps);
-  event(here()?.id, name ? `你和${name}翻了脸。` : "你翻了脸。");
+  const name = shown("npcs", quest.giver_id) || get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", quest.giver_id)?.name || "";
+  journal(name ? t("log.betrayed", { name }) : t("log.betrayedPlain"), who.steps);
+  event(here()?.id, name ? t("log.betrayed", { name }) : t("log.betrayedPlain"));
 }
 
 async function askNpc(npc: Npc, who: Player, line: string): Promise<{ say: string; memory: string } | null> {
@@ -1257,39 +1334,62 @@ async function askNpc(npc: Npc, who: Player, line: string): Promise<{ say: strin
     "SELECT id FROM npc_rules WHERE npc_id = ? AND applied = 1 AND effect = 'angry' LIMIT 1",
     npc.id,
   );
-  const skill = who.open_skill ? `\n可以顺着这个倾向聊，但不能因此改事实：${who.open_skill}` : "";
+  const skill = who.open_skill
+    ? currentLang() === "en"
+      ? `\nYou may lean into this tendency, but do not change facts: ${who.open_skill}`
+      : `\n可以顺着这个倾向聊，但不能因此改事实：${who.open_skill}`
+    : "";
   const seen = seenLine(npc);
   const tone = worldTone(who.world_id);
-  const prompt = [
-    tone,
-    `身份：${npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。绝不：${npc.never}`,
-    seen ? `对方看见的是：${seen.replace(/^你看见/, "")}` : "",
-    npc.public_line ? `会当众说：${npc.public_line}` : "",
-    npc.opinion ? `看法：${npc.opinion}` : "",
-    memories.length ? `记得：${memories.join("；")}` : "记得：没有",
-    related.length ? `和这些人、这些东西有关：${related.join("；")}` : "",
-    facts.length ? `知道的事：${facts.join("；")}` : "知道的事：没有",
-    `对方带着：${bag || "没什么"}`,
-    angry ? "心情：记得你做的事，并不高兴。" : "心情：平常。",
-    recentLines(npc.id),
-    `对方说：${line}`,
-    "只返回 JSON：{\"say\":\"\",\"memory\":\"\"}。memory 是一句要记住的话。",
-    skill,
-  ]
+  const prompt = (
+    currentLang() === "en"
+      ? [
+          tone,
+          `Identity: ${shown("npcs", npc.id) || npc.name}, ${npc.role}. Voice: ${npc.voice}. Cares: ${npc.cares}. Never: ${npc.never}`,
+          seen ? `What the other person sees: ${seen.replace(/^You see /, "")}` : "",
+          npc.public_line ? `Would say in public: ${npc.public_line}` : "",
+          npc.opinion ? `Opinion: ${npc.opinion}` : "",
+          memories.length ? `Remembers: ${memories.join("; ")}` : "Remembers: nothing",
+          related.length ? `Tied to these people and things: ${related.join("; ")}` : "",
+          facts.length ? `Known facts: ${facts.join("; ")}` : "Known facts: none",
+          `The other person carries: ${bag || "little"}`,
+          angry ? "Mood: remembers what you did, and is not pleased." : "Mood: ordinary.",
+          recentLines(npc.id),
+          `The other person says: ${line}`,
+          'Return only JSON: {"say":"","memory":""}. memory is one line to remember.',
+          skill,
+        ]
+      : [
+          tone,
+          `身份：${npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。绝不：${npc.never}`,
+          seen ? `对方看见的是：${seen.replace(/^你看见/, "")}` : "",
+          npc.public_line ? `会当众说：${npc.public_line}` : "",
+          npc.opinion ? `看法：${npc.opinion}` : "",
+          memories.length ? `记得：${memories.join("；")}` : "记得：没有",
+          related.length ? `和这些人、这些东西有关：${related.join("；")}` : "",
+          facts.length ? `知道的事：${facts.join("；")}` : "知道的事：没有",
+          `对方带着：${bag || "没什么"}`,
+          angry ? "心情：记得你做的事，并不高兴。" : "心情：平常。",
+          recentLines(npc.id),
+          `对方说：${line}`,
+          "只返回 JSON：{\"say\":\"\",\"memory\":\"\"}。memory 是一句要记住的话。",
+          skill,
+        ]
+  )
     .filter(Boolean)
     .join("\n");
   let extra = "";
   for (let attempt = 0; attempt < 3; attempt += 1) {
-    const data = await completeJsonSoft(SKILLS.talk, `${prompt}\n${extra}`);
+    const data = await completeJsonSoft(skillText("talk", currentLang()), `${prompt}\n${extra}`);
     if (!data || typeof data !== "object") return null;
     const say = text((data as { say?: unknown }).say, "");
     const memory = text((data as { memory?: unknown }).memory, "");
     if (!say) {
-      extra = "上一句是空的。";
+      extra = currentLang() === "en" ? "The last line was empty." : "上一句是空的。";
       continue;
     }
     if (badSpeech(say, memory)) {
-      extra = "不要发放背包里没有的东西，不要宣布任务已经完成。";
+      extra = currentLang() === "en" ? "Do not give things that are not in the bag, and do not declare a quest finished." : "不要发放背包里没有的东西，不要宣布任务已经完成。";
       continue;
     }
     return { say: say.slice(0, 160), memory };
@@ -1300,8 +1400,12 @@ async function askNpc(npc: Npc, who: Player, line: string): Promise<{ say: strin
 async function reflect(npc: Npc, who: Player): Promise<void> {
   const tone = worldTone(who.world_id);
   const data = await completeJsonSoft(
-    "用一句话写下这个人对玩家的看法。要贴合人设和地方调子。不要发东西，不要宣布任务完成。只返回 JSON：{\"opinion\":\"\"}。",
-    `${tone}\n${npc.name}，${npc.role}。口气：${npc.voice}。已有看法：${npc.opinion || "没有"}。玩家步数 ${who.steps}。`,
+    currentLang() === "en"
+      ? "Write one sentence of this person's opinion of the player. Fit the tone. Do not give items or declare a quest done. Write in English. Return only JSON: {\"opinion\":\"\"}."
+      : "用一句话写下这个人对玩家的看法。要贴合人设和地方调子。不要发东西，不要宣布任务完成。只返回 JSON：{\"opinion\":\"\"}。",
+    currentLang() === "en"
+      ? `${tone}\n${shown("npcs", npc.id) || npc.name}, ${npc.role}. Voice: ${npc.voice}. Existing opinion: ${npc.opinion || "none"}. Player steps ${who.steps}.`
+      : `${tone}\n${npc.name}，${npc.role}。口气：${npc.voice}。已有看法：${npc.opinion || "没有"}。玩家步数 ${who.steps}。`,
   );
   const opinion = data && typeof data === "object" ? text((data as { opinion?: unknown }).opinion, "") : "";
   if (opinion && !badSpeech(opinion, "")) run("UPDATE npcs SET opinion = ? WHERE id = ?", opinion.slice(0, 80), npc.id);
@@ -1309,9 +1413,9 @@ async function reflect(npc: Npc, who: Player): Promise<void> {
 
 async function writeSighting(regionId: string): Promise<void> {
   const events = all<{ text: string }>("SELECT text FROM region_events WHERE region_id = ? ORDER BY step", regionId).map((row) => row.text);
-  let line = "你来过这里。";
+  let line = t("seen.came");
   if (events.length) {
-    const data = await completeJsonSoft(SKILLS.sighting, events.join("\n"));
+    const data = await completeJsonSoft(skillText("sighting", currentLang()), events.join("\n"));
     const got = data && typeof data === "object" ? text((data as { sighting?: unknown }).sighting, "") : "";
     line = (got || events[0] || line).slice(0, 80);
   }
@@ -1331,11 +1435,13 @@ async function mark(kind: string): Promise<void> {
 
 async function nextSkill(scene: Record<string, number>, previous: string): Promise<string> {
   const data = await completeJsonSoft(
-    "根据这些次数，写一句给后面生成用的话，说明以后多安排哪一类东西。不要写成对玩家的旁白，不要出现「玩家已经」。不要发物品，不要完成任务，不要改已有的人。只返回 JSON：{\"skill\":\"\"}。",
+    currentLang() === "en"
+      ? "From these counts, write one line for later generation about which kind of thing to place more of. Do not write it as narrator to the player, and do not say the player already. Do not give items, finish quests, or change existing people. Write in English. Return only JSON: {\"skill\":\"\"}."
+      : "根据这些次数，写一句给后面生成用的话，说明以后多安排哪一类东西。不要写成对玩家的旁白，不要出现「玩家已经」。不要发物品，不要完成任务，不要改已有的人。只返回 JSON：{\"skill\":\"\"}。",
     JSON.stringify(scene),
   );
   const skill = data && typeof data === "object" ? text((data as { skill?: unknown }).skill, "") : "";
-  if (skill && !/给你|任务完成|获得|改身份|玩家已经|玩家接下来/.test(skill)) return skill.slice(0, 160);
+  if (skill && !/给你|任务完成|获得|改身份|玩家已经|玩家接下来|give you|quest complete|already/i.test(skill)) return skill.slice(0, 160);
   return heuristic(scene, previous);
 }
 
@@ -1345,12 +1451,12 @@ function heuristic(scene: Record<string, number>, previous: string): string {
   for (const key of order) if ((scene[key] ?? 0) > (scene[top] ?? 0)) top = key;
   if ((scene[top] ?? 0) <= 0) return previous;
   const lines: Record<string, string> = {
-    fight: "以后多安排能打的东西，写法具体。不要因此多出人，也不要发东西。",
-    talk: "以后的人可以多说自己的事。不要改已经写好的身份。",
-    look: "以后的地方多留一点可看的物件。",
-    shop: "铺子里的东西说得具体一点。",
-    quest: "拜托的事说得更清楚，目标仍用已经有的。",
-    cross: "新的地方可以和来处有一点关系，不要改来处已经发生的事。",
+    fight: t("skill.fight"),
+    talk: t("skill.talk"),
+    look: t("skill.look"),
+    shop: t("skill.shop"),
+    quest: t("skill.quest"),
+    cross: t("skill.cross"),
   };
   return lines[top] ?? previous;
 }
@@ -1487,7 +1593,7 @@ function grantTutorialKit(quest: Quest, worldId: string | null): string[] {
   const names: string[] = [];
   for (const row of rows) {
     giveItem(row.id);
-    if (row.name) names.push(row.name);
+    if (row.name) names.push(shown("items", row.id) || row.name);
   }
   return names;
 }
@@ -1608,15 +1714,15 @@ function event(regionId: string | undefined, line: string): void {
 function borderNote(world: World, edge: Edge): string {
   const where = edge === "W" ? "x = 0" : edge === "E" ? "x = ?" : edge === "N" ? "y = 0" : "y = ?";
   const arg = edge === "E" ? world.width - 1 : edge === "S" ? world.height - 1 : 0;
-  const rows = all<{ name: string; sighting: string }>(
-    `SELECT name, sighting FROM regions WHERE world_id = ? AND ${where}`,
+  const rows = all<{ id: string; name: string; sighting: string }>(
+    `SELECT id, name, sighting FROM regions WHERE world_id = ? AND ${where}`,
     ...(edge === "W" || edge === "N" ? [world.id] : [world.id, arg]),
   );
   const quests = all<Quest>("SELECT * FROM quests WHERE status IN ('offered', 'active')");
   return [
-    `从「${world.name}」过来。`,
-    ...rows.map((row) => `${row.name}：${row.sighting || "还没有见闻"}`),
-    ...quests.map((quest) => `未了：${liveBrief(quest)}`),
+    t("cross.from", { name: shown("worlds", world.id) || world.name }),
+    ...rows.map((row) => `${shown("regions", row.id) || row.name}${currentLang() === "en" ? ": " : "："}${row.sighting || t("cross.noSight")}`),
+    ...quests.map((quest) => t("cross.open", { brief: liveBrief(quest) })),
   ].join("\n");
 }
 
@@ -1627,10 +1733,8 @@ function sightOf(regionId: string): string {
 function relationLines(raw: string): string[] {
   return readRelations(raw)
     .map((rel) => {
-      const name = rel.of === "npc"
-        ? get<{ name: string }>("SELECT name FROM npcs WHERE id = ?", rel.id)?.name
-        : get<{ name: string }>("SELECT name FROM items WHERE id = ?", rel.id)?.name;
-      return name ? `${rel.bond}：${name}` : "";
+      const name = rel.of === "npc" ? shown("npcs", rel.id) : shown("items", rel.id);
+      return name ? `${rel.bond}${currentLang() === "en" ? ": " : "："}${name}` : "";
     })
     .filter(Boolean);
 }
@@ -1643,18 +1747,18 @@ function heardFacts(npcId: string): string[] {
 }
 
 function bagLines(): string {
-  return all<{ name: string; qty: number }>(
-    "SELECT items.name AS name, inventory.qty AS qty FROM inventory JOIN items ON items.id = inventory.item_id",
+  return all<{ id: string; name: string; qty: number }>(
+    "SELECT items.id AS id, items.name AS name, inventory.qty AS qty FROM inventory JOIN items ON items.id = inventory.item_id",
   )
-    .map((row) => `${row.name}×${row.qty}`)
-    .join("、");
+    .map((row) => `${shown("items", row.id) || row.name}×${row.qty}`)
+    .join(currentLang() === "en" ? ", " : "、");
 }
 
 function badSpeech(say: string, memory: string): boolean {
   const both = `${say}${memory}`;
-  if (/任务(已经)?完成|已经办好/.test(both)) return true;
+  if (/任务(已经)?完成|已经办好|quest (is )?(already )?(complete|done)|already finished/i.test(both)) return true;
   const items = all<{ id: string; name: string }>("SELECT id, name FROM items");
-  return items.some((item) => /给你|送给你/.test(say) && say.includes(item.name) && !hasItem(item.id));
+  return items.some((item) => /给你|送给你|give you|here, take/i.test(say) && say.includes(item.name) && !hasItem(item.id));
 }
 
 function first(raw: string, fallback: string): string {
