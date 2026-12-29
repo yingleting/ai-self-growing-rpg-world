@@ -1,6 +1,6 @@
 import { completeJsonSoft, isLlmHardError, llmReady } from "./llm.ts";
 import { all, get, run } from "./db.ts";
-import { createWorld, dropWorld, generateRegion, mintRare, placePlayer } from "./worldgen.ts";
+import { createWorld, dropWorld, generateRegion, mintRare, placePlayer, refreshTownRare } from "./worldgen.ts";
 import { liveBrief, questSay, type QuestRow } from "./quest.ts";
 import { advanceChain, bindCrossWorld, bindDestSteps, offerChainQuests, pulseSave, reviveQuestTargets, reviveRegion, settleCrossWalk, startSpot } from "./chain.ts";
 import { withDismissed } from "./hints.ts";
@@ -340,6 +340,7 @@ export async function act(action: string): Promise<void> {
   if (action === "food") return eat();
   if (action === "flee") return flee();
   if (action.startsWith("buy:")) return buy(action.slice(4));
+  if (action === "exchange") return exchangeTokens();
   if (action.startsWith("sell:")) return sell(action.slice(5));
   if (action.startsWith("accept:")) return await acceptQuest(action.slice(7));
   if (action.startsWith("turnin:")) return await turnIn(action.slice(7));
@@ -421,7 +422,7 @@ async function cross(edge: Edge, who: Player, world: World, region: Region): Pro
     run("UPDATE worlds SET sighting = ? WHERE id = ?", `${shown("regions", region.id) || region.name}${currentLang() === "en" ? ": " : "："}${sightOf(region.id)}`.slice(0, 120), world.id);
     journal(t("log.leftWorld", { name: shown("worlds", world.id) || world.name }), who.steps);
     await land(destId, rx, ry, landEdge, edge === "E" || edge === "W" ? who.y : who.x, region.local_w, region.local_h);
-    settleCrossWalk(world.id, edge);
+    await settleCrossWalk(world.id, edge);
     setArrive(created ? t("gen.crossed") : t("log.arrive", { name: shown("worlds", destId) || worldOf(destId)?.name || t("log.otherLand") }));
     await mark("cross");
     clearPlayNote();
@@ -472,7 +473,9 @@ async function arrived(): Promise<void> {
   hear(region);
   applyRules(region.id, who.rx, who.ry);
   progressVisit(region.id);
-  if (who.world_id) offerChainQuests(who.world_id, region);
+  if (who.world_id) await offerChainQuests(who.world_id, region);
+  refreshTownRare(region.id);
+  ensureTutorialGold();
 }
 
 async function touchProp(prop: Prop, who: Player): Promise<boolean> {
@@ -965,6 +968,13 @@ async function defeat(mob: Mob, who: Player): Promise<void> {
   const gold = mob.gold_min + Math.floor(Math.random() * Math.max(1, mob.gold_max - mob.gold_min + 1));
   run("UPDATE player SET gold = gold + ?, mode = 'explore', focus_id = NULL WHERE id = 1", gold);
   journal(t("log.goldGot", { gold }), who.steps);
+  if (!mob.boss && mob.max_mp <= 0 && who.world_id && Math.random() < 0.1) {
+    const token = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'token' LIMIT 1", who.world_id);
+    if (token) {
+      addItem(token.id, 1);
+      journal(t("log.token", { n: 1, name: shown("items", token.id) || token.name }), who.steps);
+    }
+  }
   if (mob.loot_item_id && !mob.key_dropped && region) {
     const item = get<{ name: string }>("SELECT name FROM items WHERE id = ?", mob.loot_item_id);
     if (item?.name) {
@@ -1041,6 +1051,7 @@ async function die(mob: Mob, who: Player): Promise<void> {
   if (!who.world_id || !town) {
     run("UPDATE player SET hp = 1, gold = gold - ?, mode = 'explore', focus_id = NULL WHERE id = 1", lost);
     journal(fell ? t("log.fellThere", { place: fell, lost }) : t("log.fell", { lost }), who.steps);
+    ensureTutorialGold();
     return;
   }
   await generateRegion(who.world_id, town.x, town.y);
@@ -1063,6 +1074,7 @@ async function die(mob: Mob, who: Player): Promise<void> {
   );
   const townName = (spot?.id ? shown("regions", spot.id) : "") || town.name;
   journal(fell ? t("log.wokeThere", { place: fell, town: townName, lost }) : t("log.woke", { town: townName, lost }), who.steps);
+  ensureTutorialGold();
 }
 
 async function buy(itemId: string): Promise<void> {
@@ -1072,8 +1084,11 @@ async function buy(itemId: string): Promise<void> {
   const stock = parseStock(npc.stock);
   const item = stock.find((row) => row.id === itemId);
   if (!item) return;
+  ensureTutorialGold();
+  const fresh = player();
+  const purse = fresh?.gold ?? who.gold;
   const price = item.price > 0 ? item.price : priceOf(item.kind, worldScaled(who.world_id));
-  if (who.gold < price) {
+  if (purse < price) {
     journal(t("log.poor"), who.steps);
     return;
   }
@@ -1150,7 +1165,7 @@ async function sell(itemId: string): Promise<void> {
     "SELECT id, name, kind, price FROM items WHERE id = ?",
     itemId,
   );
-  if (!who || !item || item.kind === "key" || item.kind === "thing") return;
+  if (!who || !item || item.kind === "key" || item.kind === "thing" || item.kind === "token") return;
   if (questNeeds(item.id)) {
     journal(t("log.keepQuest"), who.steps);
     return;
@@ -1199,19 +1214,32 @@ async function turnIn(id: string): Promise<void> {
     rewardId = (await mintRare(who.world_id, "quest")) || null;
     if (rewardId) run("UPDATE quests SET reward_item = ? WHERE id = ?", rewardId, id);
   }
-  const reward = rewardId ? get<{ name: string }>("SELECT name FROM items WHERE id = ?", rewardId) : undefined;
-  if (rewardId && reward?.name) giveItem(rewardId);
+  const reward = rewardId ? get<{ name: string; kind: string; note: string }>("SELECT name, kind, note FROM items WHERE id = ?", rewardId) : undefined;
+  const qty = Math.max(1, quest.reward_qty || 1);
+  if (rewardId && reward?.name) {
+    if (reward.kind === "token" || reward.note === "token") addItem(rewardId, qty);
+    else giveItem(rewardId);
+  }
   const kit = grantTutorialKit(quest, who.world_id);
   noteDeed("quest_done", quest.id, who);
-  const extra = kit.length ? (currentLang() === "en" ? `, and ${kit.join(", ")}` : `，还有${kit.join("、")}`) : reward?.name ? (currentLang() === "en" ? `, and ${shown("items", rewardId || "") || reward.name}` : `，还有${reward.name}`) : "";
+  const named = reward?.name ? shown("items", rewardId || "") || reward.name : "";
+  const rewardText = named ? (qty > 1 ? `${qty}${currentLang() === "en" ? " " : "个"}${named}` : named) : "";
+  const extra = kit.length
+    ? (currentLang() === "en" ? `, and ${kit.join(", ")}` : `，还有${kit.join("、")}`)
+    : rewardText
+      ? (currentLang() === "en" ? `, and ${rewardText}` : `，还有${rewardText}`)
+      : "";
   journal(t("log.paid", { pay, extra }), who.steps);
+  ensureTutorialGold();
   const npc = who.focus_id ? get<Npc>("SELECT * FROM npcs WHERE id = ?", who.focus_id) : undefined;
   const said = npc ? await doneLine(npc, quest, who.world_id) : t("done.plain");
   if (npc) journal(`${shown("npcs", npc.id) || npc.name}${currentLang() === "en" ? ": " : "："}${said}`, who.steps);
   const done = get<Quest>("SELECT * FROM quests WHERE id = ?", id) ?? quest;
-  advanceChain(done);
+  await advanceChain(done);
+  ensureTutorialGold();
   const region = here();
-  if (who.world_id && region) offerChainQuests(who.world_id, region);
+  if (who.world_id && region) await offerChainQuests(who.world_id, region);
+  ensureTutorialGold();
   pulseSave();
   if (done.template === "boss" && done.chain_kind === "main" && who.world_id) {
     const chain = get<{ length: number }>("SELECT length FROM chains WHERE id = ?", done.chain_id);
@@ -1571,6 +1599,70 @@ function progressRest(regionId: string): void {
     if (quest.count_have >= quest.count_need) continue;
     bumpQuest(quest);
   }
+}
+
+const TOKEN_NEED = 100;
+
+export function ensureTutorialGold(): void {
+  const who = player();
+  if (!who?.world_id) return;
+  const quest = get<Quest>(
+    `SELECT quests.* FROM quests
+     JOIN items ON items.id = substr(quests.target_ref, 1, instr(quests.target_ref, '|') - 1)
+     WHERE quests.status IN ('offered', 'active') AND quests.template = 'deliver' AND items.note = 'tutorial-buy'
+     LIMIT 1`,
+  );
+  if (!quest) return;
+  const itemId = quest.target_ref.split("|")[0] ?? "";
+  if (!itemId || hasItem(itemId)) return;
+  const item = get<{ id: string; name: string; kind: string; price: number }>(
+    "SELECT id, name, kind, price FROM items WHERE id = ?",
+    itemId,
+  );
+  if (!item) return;
+  const shelf = get<{ stock: string }>(
+    "SELECT stock FROM npcs WHERE shop = 1 AND stock LIKE ? LIMIT 1",
+    `%${item.id}%`,
+  );
+  let price = quotePrice(shelfFloor(item.kind, item.price, worldScaled(who.world_id)), who.gold, worldScaled(who.world_id));
+  if (shelf?.stock) {
+    try {
+      const rows = JSON.parse(shelf.stock) as Array<{ id?: string; price?: number }>;
+      const listed = rows.find((row) => row.id === item.id)?.price;
+      if (listed && listed > 0) price = listed;
+    } catch {
+      price = quotePrice(shelfFloor(item.kind, item.price, worldScaled(who.world_id)), who.gold, worldScaled(who.world_id));
+    }
+  }
+  const fresh = player();
+  const gold = fresh?.gold ?? who.gold;
+  if (gold >= price) return;
+  const pay = price - gold;
+  run("UPDATE player SET gold = gold + ? WHERE id = 1", pay);
+  journal(t("log.topUp", { pay, name: shown("items", item.id) || item.name }), fresh?.steps ?? who.steps);
+}
+
+async function exchangeTokens(): Promise<void> {
+  const who = mustPlayer();
+  const npc = who?.focus_id ? get<{ id: string; collector: number }>("SELECT id, collector FROM npcs WHERE id = ?", who.focus_id) : undefined;
+  if (!who?.world_id || !npc?.collector) return;
+  const token = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'token' LIMIT 1", who.world_id);
+  const rare = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'rare-shop' LIMIT 1", who.world_id);
+  if (!token || !rare) return;
+  const held = get<{ qty: number }>("SELECT qty FROM inventory WHERE item_id = ?", token.id)?.qty ?? 0;
+  const tokenName = shown("items", token.id) || token.name;
+  const rareName = shown("items", rare.id) || rare.name;
+  if (hasItem(rare.id) || get<{ id: string }>("SELECT inventory.item_id AS id FROM inventory JOIN items ON items.id = inventory.item_id WHERE items.note = 'copy' AND items.name = ?", rare.name)) {
+    journal(t("log.tradedNone"), who.steps);
+    return;
+  }
+  if (held < TOKEN_NEED) {
+    journal(t("log.short", { have: held, need: TOKEN_NEED, name: tokenName }), who.steps);
+    return;
+  }
+  if (!takeItem(token.id, TOKEN_NEED)) return;
+  giveItem(rare.id);
+  journal(t("log.traded", { n: TOKEN_NEED, item: tokenName, rare: rareName }), who.steps);
 }
 
 function turnInGold(quest: Quest, who: Player): number {

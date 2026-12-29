@@ -4,7 +4,7 @@ import { t, type Lang } from "./i18n.ts";
 const TITLE = "ai-self-growing-rpg-world";
 
 type Cell = { ch: string; kind: string; note: string };
-type Action = { id: string; label: string; hint: string };
+type Action = { id: string; label: string; hint: string; rare?: boolean };
 type Hint = { id: string; text: string };
 type View = {
   screen: "title" | "play" | "error";
@@ -287,7 +287,7 @@ function render(): void {
     <div id="log">${view.log.map((line) => `<div>${esc(line)}</div>`).join("") || "<div>……</div>"}</div>
     <div id="tabs">${(["map", "atlas", "bag", "quests", "help", "glyphs", "settings"] as const).map((name) => `<button type="button" class="${tab === name ? "on" : ""}" data-tab="${name}">${esc(tt(`tab.${name}`))}</button>`).join("")}</div>
     <div id="panel">${panel()}</div>
-    <div id="actions">${view.actions.map((action) => `<button type="button" data-act="${esc(action.id)}" title="${esc(action.hint || "")}">${esc(action.label)}</button>`).join("")}</div>
+    <div id="actions">${view.actions.map((action) => `<button type="button" class="${action.rare ? "rare" : ""}" data-act="${esc(action.id)}" title="${esc(action.hint || "")}">${esc(action.label)}</button>`).join("")}</div>
     ${view.talk ? `<form id="say"><input id="line" autocomplete="off" placeholder="${esc(tt("talk.placeholder", { name: view.talk.name }))}"><button type="submit">${esc(tt("talk.send"))}</button></form>${memories(view.talk)}` : ""}
   </div>`;
   stickLog();
@@ -377,7 +377,7 @@ function panel(): string {
     const page = view;
     const worn = `<div class="row">${esc(tt("bag.hand"))}${esc(page.worn.hand || tt("bag.emptySlot"))} ${esc(tt("bag.body"))}${esc(page.worn.body || tt("bag.emptySlot"))} ${esc(tt("bag.wear"))}${esc(page.worn.wear || tt("bag.emptySlot"))}</div>`;
     const rows = page.bag.map((item) => {
-      const sell = item.kind === "key" || item.kind === "thing" ? "" : ` <button type="button" data-sell="${esc(item.id)}">${esc(tt("bag.sell"))}</button>`;
+      const sell = item.kind === "key" || item.kind === "thing" || item.kind === "token" ? "" : ` <button type="button" data-sell="${esc(item.id)}">${esc(tt("bag.sell"))}</button>`;
       const wear = page.canWear && item.slot
         ? item.worn
           ? ` <button type="button" data-unwear="${esc(item.slot)}">${esc(tt("bag.unwear"))}</button>`

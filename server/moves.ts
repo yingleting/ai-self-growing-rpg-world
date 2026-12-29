@@ -36,6 +36,12 @@ export const NORMAL_KINDS = [
   { hp: 72, dmg: 18, goldMin: 16, goldMax: 24 },
 ];
 
+export const STARTER_NORMAL = [
+  { hp: 28, dmg: 6, goldMin: 2, goldMax: 4 },
+  { hp: 32, dmg: 7, goldMin: 3, goldMax: 5 },
+  { hp: 36, dmg: 8, goldMin: 4, goldMax: 6 },
+];
+
 export const LARGE_KIND = { hp: 120, dmg: 18, goldMin: 20, goldMax: 36 };
 export const BOSS_STATS = { hp: 220, dmg: 24, goldMin: 40, goldMax: 80 };
 

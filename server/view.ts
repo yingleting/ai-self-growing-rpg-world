@@ -16,7 +16,7 @@ import { shown } from "./shown.ts";
 import type { Lang } from "./lang.ts";
 
 export type Cell = { ch: string; kind: string; note: string };
-export type Action = { id: string; label: string; hint: string };
+export type Action = { id: string; label: string; hint: string; rare?: boolean };
 export type View = {
   screen: "title" | "play" | "error";
   lang: Lang;
@@ -46,7 +46,7 @@ export type View = {
   arrive: string;
   glyphs: Array<[string, string]>;
   canAsk: boolean;
-  talk: { name: string; shop: Array<{ id: string; name: string; price: number }>; memories: Array<{ id: string; text: string }> } | null;
+  talk: { name: string; shop: Array<{ id: string; name: string; price: number; rare?: boolean }>; memories: Array<{ id: string; text: string }> } | null;
   combat: { name: string; hp: number; max: number; mp: number; maxMp: number } | null;
   actions: Action[];
   settings: { lang: Lang; baseUrl: string; model: string; hasKey: boolean; saveFile: string };
@@ -368,17 +368,21 @@ function gearName(itemId: string): string {
 function talkOf(id: string, scaled: boolean): View["talk"] {
   const npc = get<{ name: string; shop: number; stock: string }>("SELECT name, shop, stock FROM npcs WHERE id = ?", id);
   if (!npc) return null;
-  let shop: Array<{ id: string; name: string; price: number }> = [];
+  let shop: Array<{ id: string; name: string; price: number; rare?: boolean }> = [];
   if (npc.shop) {
     try {
       const rows = JSON.parse(npc.stock) as Array<{ id?: string; name?: string; kind?: string; price?: number }>;
       shop = rows
         .filter((row) => row.id && row.name && row.kind && row.kind !== "key")
-        .map((row) => ({
-          id: row.id ?? "",
-          name: shown("items", row.id ?? "") || row.name || "",
-          price: row.price && row.price > 0 ? row.price : priceOf(row.kind ?? "", scaled),
-        }));
+        .map((row) => {
+          const note = get<{ note: string }>("SELECT note FROM items WHERE id = ?", row.id ?? "")?.note ?? "";
+          return {
+            id: row.id ?? "",
+            name: shown("items", row.id ?? "") || row.name || "",
+            price: row.price && row.price > 0 ? row.price : priceOf(row.kind ?? "", scaled),
+            rare: note === "rare-shop",
+          };
+        });
     } catch {
       shop = [];
     }
@@ -418,7 +422,30 @@ function actionsOf(who: Player, scaled: boolean, focus: string | null, talk: Vie
     return actions;
   }
   if (who.mode === "talk" && focus) {
-    for (const item of talk?.shop ?? []) actions.push({ id: `buy:${item.id}`, label: t("act.buy", { name: item.name, price: item.price }), hint: "" });
+    for (const item of talk?.shop ?? []) {
+      actions.push({
+        id: `buy:${item.id}`,
+        label: item.rare ? t("act.buyRare", { name: item.name, price: item.price }) : t("act.buy", { name: item.name, price: item.price }),
+        hint: "",
+        rare: Boolean(item.rare),
+      });
+    }
+    const keeper = get<{ collector: number }>("SELECT collector FROM npcs WHERE id = ?", focus);
+    if (keeper?.collector && who.world_id) {
+      const token = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'token' LIMIT 1", who.world_id);
+      const rare = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'rare-shop' LIMIT 1", who.world_id);
+      if (token && rare) {
+        actions.push({
+          id: "exchange",
+          label: t("act.exchange", {
+            n: 100,
+            item: shown("items", token.id) || token.name,
+            rare: shown("items", rare.id) || rare.name,
+          }),
+          hint: "",
+        });
+      }
+    }
     for (const quest of quests) {
       if (quest.status === "offered" && quest.giver_id === focus) {
         actions.push({ id: `accept:${quest.id}`, label: t("act.accept"), hint: questSay(quest) });

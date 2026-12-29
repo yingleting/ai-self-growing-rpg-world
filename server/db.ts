@@ -31,6 +31,9 @@ export function initDatabase(): boolean {
     ensureColumn("npcs", "age", "ALTER TABLE npcs ADD COLUMN age text NOT NULL DEFAULT ''");
     ensureColumn("npcs", "look", "ALTER TABLE npcs ADD COLUMN look text NOT NULL DEFAULT ''");
     ensureColumn("npcs", "stock_hold", "ALTER TABLE npcs ADD COLUMN stock_hold integer NOT NULL DEFAULT 0");
+    ensureColumn("npcs", "collector", "ALTER TABLE npcs ADD COLUMN collector integer NOT NULL DEFAULT 0");
+    ensureColumn("npcs", "stock_roll", "ALTER TABLE npcs ADD COLUMN stock_roll integer NOT NULL DEFAULT 0");
+    ensureColumn("quests", "reward_qty", "ALTER TABLE quests ADD COLUMN reward_qty integer NOT NULL DEFAULT 1");
     ensureColumn("items", "note", "ALTER TABLE items ADD COLUMN note text NOT NULL DEFAULT ''");
     ensureColumn("items", "relations", "ALTER TABLE items ADD COLUMN relations text NOT NULL DEFAULT '[]'");
     ensureColumn("props", "item_id", "ALTER TABLE props ADD COLUMN item_id text");

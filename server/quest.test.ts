@@ -40,6 +40,38 @@ test("kill brief stays at one knockdown", () => {
   assert.equal(questStatusLabel(sample({ template: "kill", status: "active", count_have: 1 })), "可交差");
 });
 
+test("draft speech asks without restating the reward", () => {
+  const say = draftSay({
+    template: "kill",
+    giver: "阿盐",
+    place: "枯草野",
+    person: "",
+    item: "",
+    player: "阿潮",
+    reward: "给你8钱",
+  });
+  assert.match(say, /打倒/);
+  assert.doesNotMatch(say, /事成之后/);
+  assert.doesNotMatch(say, /给你8钱/);
+  const deliver = draftSay({
+    template: "deliver",
+    giver: "阿盐",
+    place: "河口镇",
+    person: "收货人",
+    item: "残芯灯",
+    player: "",
+    reward: "",
+  });
+  assert.match(deliver, /残芯灯/);
+  assert.match(deliver, /收货人/);
+});
+
+test("tutorial rest brief says the payout buys the next thing", () => {
+  const brief = liveBrief(sample({ template: "rest", target_name: "河口村", phrase: "tutorial-pay", reward_gold: 8 }));
+  assert.match(brief, /够买下一件货/);
+  assert.doesNotMatch(brief, /给你8钱/);
+});
+
 test("draft speech can call the player but the brief uses 你-facing instructions", () => {
   const say = draftSay({
     template: "boss",

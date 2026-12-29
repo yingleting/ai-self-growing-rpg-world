@@ -5,12 +5,12 @@ import path from "node:path";
 import test from "node:test";
 import { closeDatabase, initDatabase } from "./db.ts";
 import { all, get, run } from "./db.ts";
-import { act, move, startGame } from "./play.ts";
+import { act, ensureTutorialGold, move, startGame } from "./play.ts";
 import { generateRegion } from "./worldgen.ts";
 import { llmReady } from "./llm.ts";
-import { player, quotePrice, shelfFloor } from "./util.ts";
+import { addItem, player, quotePrice, shelfFloor } from "./util.ts";
 import { buildView } from "./view.ts";
-import { bindVisitReceivers } from "./chain.ts";
+import { bindVisitReceivers, pickQuestReward } from "./chain.ts";
 
 test("shop prices follow the purse and stay above zero", () => {
   assert.equal(quotePrice(shelfFloor("weapon", 0, true), 0, true), 80);
@@ -167,13 +167,44 @@ test("an offline world can be entered and walked", async () => {
     who?.ry,
   );
   assert.ok(startShop?.id);
-  const startFoes = all<{ id: string }>(
-    "SELECT monsters.id AS id FROM monsters JOIN regions ON regions.id = monsters.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?",
+  const startFoes = all<{ id: string; hp: number; dmg: number; gold_max: number; max_mp: number; boss: number }>(
+    "SELECT monsters.id AS id, monsters.hp AS hp, monsters.dmg AS dmg, monsters.gold_max AS gold_max, monsters.max_mp AS max_mp, monsters.boss AS boss FROM monsters JOIN regions ON regions.id = monsters.region_id WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ?",
     who?.world_id,
     who?.rx,
     who?.ry,
   );
   assert.ok(startFoes.length >= 1);
+  const startNormals = startFoes.filter((row) => !row.boss);
+  assert.ok(startNormals.length >= 1);
+  assert.ok(startNormals.every((row) => row.max_mp <= 0 && row.hp <= 36 && row.dmg <= 8 && row.gold_max <= 6));
+  const startShelf = get<{ stock: string }>(
+    "SELECT stock FROM npcs WHERE id = ?",
+    startShop?.id,
+  );
+  const startRows = JSON.parse(startShelf?.stock || "[]") as Array<{ id: string }>;
+  const rareShop = get<{ id: string }>("SELECT id FROM items WHERE world_id = ? AND note = 'rare-shop'", who?.world_id);
+  assert.ok(rareShop?.id);
+  assert.ok(startRows.every((row) => row.id !== rareShop?.id));
+  const token = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'token'", who?.world_id);
+  assert.ok(token?.id && token.name);
+  const foodsPlain = all<{ id: string }>("SELECT id FROM items WHERE world_id = ? AND kind = 'food' AND note = '' ORDER BY rowid", who?.world_id);
+  assert.ok(foodsPlain.length >= 2);
+  const firstFood = pickQuestReward(who?.world_id ?? "");
+  assert.ok(foodsPlain.some((row) => row.id === firstFood.item));
+  assert.equal(firstFood.qty, 1);
+  run(
+    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray, world_id)
+     VALUES ('food-rotate', ?, 'visit', '', '那里', 1, 0, 'done', 8, ?, 'rotate', 'rotate', '', 0, ?)`,
+    guide?.guide_id,
+    firstFood.item,
+    who?.world_id,
+  );
+  const secondFood = pickQuestReward(who?.world_id ?? "");
+  assert.ok(foodsPlain.some((row) => row.id === secondFood.item));
+  assert.notEqual(secondFood.item, firstFood.item);
+  run("DELETE FROM quests WHERE id = 'food-rotate'");
+  const openingSay = get<{ say: string }>("SELECT say FROM quests WHERE chain_kind = 'main' AND chain_step = 1")?.say ?? "";
+  assert.doesNotMatch(openingSay, /事成之后/);
   const buyItem = get<{ id: string; price: number }>("SELECT id, price FROM items WHERE world_id = ? AND note = 'tutorial-buy'", who?.world_id);
   assert.ok(buyItem?.id);
   assert.equal(buyItem?.price, 24);
@@ -293,6 +324,96 @@ test("an offline world can be entered and walked", async () => {
     assert.ok(again.every((row) => row.durability >= 16));
     run("UPDATE player SET mode = 'explore', focus_id = NULL WHERE id = 1");
   }
+  const otherVillage = villages.find((row) => row.x !== who?.rx || row.y !== who?.ry);
+  if (otherVillage) {
+    await generateRegion(who?.world_id ?? "", otherVillage.x, otherVillage.y);
+    const villageShop = get<{ stock: string }>(
+      `SELECT npcs.stock AS stock
+       FROM npcs JOIN regions ON regions.id = npcs.region_id
+       WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ? AND npcs.shop = 1 LIMIT 1`,
+      who?.world_id,
+      otherVillage.x,
+      otherVillage.y,
+    );
+    if (villageShop) {
+      const listed = JSON.parse(villageShop.stock) as Array<{ id: string }>;
+      assert.ok(listed.every((row) => row.id !== rareShop?.id));
+    }
+  }
+  const town = towns[0];
+  assert.ok(town);
+  await generateRegion(who?.world_id ?? "", town?.x ?? 0, town?.y ?? 0);
+  const collector = get<{ id: string }>(
+    "SELECT npcs.id AS id FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE regions.world_id = ? AND npcs.collector = 1",
+    who?.world_id,
+  );
+  assert.ok(collector?.id);
+  const townShop = get<{ id: string; stock: string }>(
+    `SELECT npcs.id AS id, npcs.stock AS stock
+     FROM npcs JOIN regions ON regions.id = npcs.region_id
+     WHERE regions.world_id = ? AND regions.x = ? AND regions.y = ? AND npcs.shop = 1 LIMIT 1`,
+    who?.world_id,
+    town?.x,
+    town?.y,
+  );
+  if (townShop) {
+    const listed = JSON.parse(townShop.stock) as Array<{ id: string }>;
+    const rareListed = listed.filter((row) => row.id === rareShop?.id);
+    assert.ok(rareListed.length <= 1);
+    if (rareListed.length) {
+      run("UPDATE player SET mode = 'talk', focus_id = ? WHERE id = 1", townShop.id);
+      const townView = buildView();
+      const rareBuy = townView.actions.find((action) => action.id === `buy:${rareShop?.id}`);
+      assert.equal(rareBuy?.rare, true);
+      assert.match(rareBuy?.label ?? "", /稀有|rare/i);
+      run("UPDATE player SET mode = 'explore', focus_id = NULL WHERE id = 1");
+    }
+  }
+  const buyQuestItem = buyItem?.id ?? "";
+  run(
+    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray, world_id)
+     VALUES ('tutorial-buy-gold', ?, 'deliver', ?, '货', 1, 0, 'offered', 8, NULL, 'tutorial-kit', '买', '', 0, ?)`,
+    guide?.guide_id,
+    `${buyQuestItem}|${guide?.guide_id}`,
+    who?.world_id,
+  );
+  run("UPDATE player SET gold = 5 WHERE id = 1");
+  ensureTutorialGold();
+  assert.ok((player()?.gold ?? 0) >= 24);
+  run("DELETE FROM quests WHERE id = 'tutorial-buy-gold'");
+  run("UPDATE player SET gold = 20 WHERE id = 1");
+  run(
+    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray, world_id)
+     VALUES ('kit-done', ?, 'deliver', '', '货', 1, 1, 'done', 8, NULL, 'tutorial-kit', 'kit', '', 0, ?)`,
+    guide?.guide_id,
+    who?.world_id,
+  );
+  let mixed = false;
+  let tokenQty = 0;
+  for (let i = 0; i < 48; i += 1) {
+    const picked = pickQuestReward(who?.world_id ?? "");
+    if (picked.item && !foodsPlain.some((row) => row.id === picked.item)) mixed = true;
+    if (picked.item === token?.id) tokenQty = Math.max(tokenQty, picked.qty);
+  }
+  assert.equal(mixed, true);
+  assert.ok(tokenQty >= 2);
+  run("DELETE FROM quests WHERE id = 'kit-done'");
+  addItem(token?.id ?? "", 99);
+  run("UPDATE player SET mode = 'talk', focus_id = ? WHERE id = 1", collector?.id);
+  await act("exchange");
+  assert.equal(get<{ qty: number }>("SELECT qty FROM inventory WHERE item_id = ?", token?.id)?.qty, 99);
+  addItem(token?.id ?? "", 1);
+  await act("exchange");
+  assert.equal(get<{ qty: number }>("SELECT qty FROM inventory WHERE item_id = ?", token?.id), undefined);
+  const traded = get<{ id: string }>(
+    "SELECT inventory.item_id AS id FROM inventory JOIN items ON items.id = inventory.item_id WHERE items.note = 'copy' AND items.name = ?",
+    get<{ name: string }>("SELECT name FROM items WHERE id = ?", rareShop?.id)?.name,
+  );
+  assert.ok(traded?.id);
+  addItem(token?.id ?? "", 100);
+  await act("exchange");
+  assert.equal(get<{ qty: number }>("SELECT qty FROM inventory WHERE item_id = ?", token?.id)?.qty, 100);
+  run("UPDATE player SET mode = 'explore', focus_id = NULL WHERE id = 1");
   assert.ok(people.length > 0);
   assert.ok(people.every((row) => row.name.length > 0));
   const relations = get<{ relations: string }>(

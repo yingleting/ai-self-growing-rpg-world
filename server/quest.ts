@@ -14,6 +14,7 @@ export type QuestRow = {
   status: string;
   reward_gold: number;
   reward_item: string | null;
+  reward_qty?: number;
   phrase: string;
   say: string;
   brief: string;
@@ -163,31 +164,34 @@ export function draftSay(input: {
   edge?: string;
 }): string {
   const you = input.player ? t("say.you", { name: input.player }) : "";
-  const pay = input.reward ? t("say.pay", { reward: input.reward }) : t("say.payPlain");
-  if (input.template === "visit") return t("say.visit", { you, place: input.place, person: input.person || t("brief.host"), pay });
-  if (input.template === "kill") return t("say.kill", { you, place: input.place, pay });
+  if (input.template === "visit") return t("say.visit", { you, place: input.place, person: input.person || t("brief.host") });
+  if (input.template === "kill") return t("say.kill", { you, place: input.place });
   if (input.template === "talk") {
     const place = input.place ? t("say.talkPlace", { place: input.place }) : "";
-    return t("say.talk", { you, person: input.person, place, pay });
+    return t("say.talk", { you, person: input.person, place });
   }
-  if (input.template === "deliver") return t("say.deliver", { you, item: input.item, person: input.person, pay });
-  if (input.template === "rest") return t("say.rest", { you, place: input.place, pay });
-  if (input.template === "boss") return t("say.boss", { you, place: input.place, pay });
-  if (input.template === "cross") return t("say.cross", { you, place: input.place || t("brief.beyond"), pay });
-  return t("say.other", { you, pay });
+  if (input.template === "deliver") return t("say.deliver", { you, item: input.item, person: input.person || t("brief.receiver") });
+  if (input.template === "rest") return t("say.rest", { you, place: input.place });
+  if (input.template === "boss") return t("say.boss", { you, place: input.place });
+  if (input.template === "cross") return t("say.cross", { you, place: input.place || t("brief.beyond") });
+  return t("say.other", { you });
 }
 
-export function draftReward(gold: number, itemId: string | null): string {
+export function draftReward(gold: number, itemId: string | null, qty = 1): string {
   const item = itemName(itemId);
+  const count = Math.max(1, qty);
+  if (gold > 0 && item && count > 1) return t("reward.bothCount", { gold, n: count, item });
   if (gold > 0 && item) return t("reward.both", { gold, item });
   if (gold > 0) return t("reward.gold", { gold });
+  if (item && count > 1) return t("reward.count", { n: count, item });
   if (item) return t("reward.item", { item });
   if (itemId) return t("reward.thing");
   return "";
 }
 
 function rewardText(quest: QuestRow): string {
-  const pay = draftReward(quest.reward_gold, quest.reward_item);
+  if (quest.phrase.includes("tutorial-pay")) return t("brief.payBuy");
+  const pay = draftReward(quest.reward_gold, quest.reward_item, quest.reward_qty ?? 1);
   if (!pay) {
     if (quest.template === "boss" && quest.chain_kind === "main") return t("brief.payItem");
     return "";

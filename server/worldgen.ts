@@ -18,7 +18,7 @@ import {
 } from "./mapgen.ts";
 import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
 import { assignBossRoles, bindDestSteps, bindVisitReceivers, bossCountFor, firstWorldOf, planChains, rememberStart, startSpot } from "./chain.ts";
-import { BOSS_STATS, effectCost, effectHint, isEffect, LARGE_KIND, NORMAL_KINDS, offlineEffects, type Effect } from "./moves.ts";
+import { BOSS_STATS, effectCost, effectHint, isEffect, LARGE_KIND, NORMAL_KINDS, STARTER_NORMAL, offlineEffects, type Effect } from "./moves.ts";
 import { fixedRated, packFrom, ratePack, type Rated } from "./tools/balance.ts";
 import { journal, nid, player, quotePrice, shelfFloor, text, worldScaled, type Player } from "./util.ts";
 import { nameBatch, nameGaps, type NameContext } from "./tools/name.ts";
@@ -259,7 +259,7 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
     if (region.biome !== "town" || region.boss_home) {
       await step(t("gen.kinds"), () => ensureKindsFor(world));
     }
-    const regular = region.biome === "town" ? [] : await step(t("gen.mobs"), () => writeMonsters(world, region, counts.monsters));
+    const regular = region.biome === "town" ? [] : await step(t("gen.mobs"), () => writeMonsters(world, region, counts.monsters, starter));
     const bosses = region.boss_home ? await step(t("gen.boss"), () => writeBoss(world, region)) : [];
     await step(t("gen.lay"), async () => {
       layDown(world, region, tiles, spots, people, props, [...regular, ...bosses]);
@@ -269,6 +269,7 @@ export async function generateRegion(worldId: string, x: number, y: number): Pro
       if (region.boss_role === "final") await placeFinalLock(world, region, tiles);
       if (region.biome === "town") run("DELETE FROM monsters WHERE region_id = ? AND boss = 0", region.id);
       await ensureRest(world, region, tiles);
+      await ensureCollector(world, region, tiles);
       await designateGuide(world, region, tiles);
       run(
         "UPDATE regions SET tiles = ?, mask = ?, local_w = ?, local_h = ?, generated = 1 WHERE id = ?",
@@ -482,6 +483,7 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
     { kind: "weapon", hint: t("hint.weapon2") },
     { kind: "food", hint: t("hint.food") },
     { kind: "food", hint: t("hint.food2") },
+    { kind: "token", hint: t("hint.token") },
     { kind: "trade", hint: t("hint.trade") },
     { kind: "trade", hint: t("hint.trade") },
     { kind: "trade", hint: t("hint.trade") },
@@ -520,11 +522,12 @@ async function writeItems(worldId: string, brief: Brief, pitch: string): Promise
       foodCount += 1;
     }
     run(
-      "INSERT INTO items (id, world_id, name, kind, power, trait, durability, heal) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      "INSERT INTO items (id, world_id, name, kind, note, power, trait, durability, heal) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
       id,
       worldId,
       name,
       slot.kind,
+      slot.kind === "token" ? "token" : "",
       power,
       trait,
       durability,
@@ -1038,7 +1041,7 @@ async function writeProps(world: WorldRow, region: RegionRow, _count: number): P
   return props;
 }
 
-async function writeMonsters(world: WorldRow, region: RegionRow, count: number): Promise<Mob[]> {
+async function writeMonsters(world: WorldRow, region: RegionRow, count: number, starter = false): Promise<Mob[]> {
   if (count <= 0 || region.biome === "town") return [];
   const keys = all<{ id: string; name: string }>(
     `SELECT items.id AS id, items.name AS name
@@ -1052,8 +1055,8 @@ async function writeMonsters(world: WorldRow, region: RegionRow, count: number):
   const normals = all<KindRow>("SELECT * FROM monster_kinds WHERE world_id = ? AND size = 'normal' ORDER BY slot", world.id);
   const large = get<KindRow>("SELECT * FROM monster_kinds WHERE world_id = ? AND size = 'large' ORDER BY slot LIMIT 1", world.id);
   let largeLeft = 0;
-  if (large && region.biome === "wild") largeLeft = 1;
-  if (large && region.biome === "village" && need >= 2 && hashSeed(region.id) % 2 === 0) largeLeft = 1;
+  if (!starter && large && region.biome === "wild") largeLeft = 1;
+  if (!starter && large && region.biome === "village" && need >= 2 && hashSeed(region.id) % 2 === 0) largeLeft = 1;
   const mobs: Mob[] = [];
   for (let index = 0; index < need; index += 1) {
     const useLarge = largeLeft > 0 && index === need - 1;
@@ -1061,7 +1064,9 @@ async function writeMonsters(world: WorldRow, region: RegionRow, count: number):
     const kind = useLarge ? large : normals[index % Math.max(1, normals.length)];
     if (!kind?.name) continue;
     const key = keys[index];
-    mobs.push(mobFromKind(kind, region.biome, key?.id ?? ""));
+    const mob = mobFromKind(kind, region.biome, key?.id ?? "");
+    if (starter && !useLarge) softenStarter(mob, index);
+    mobs.push(mob);
   }
   return mobs;
 }
@@ -1275,6 +1280,7 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
       "SELECT * FROM monster_kinds WHERE world_id = ? AND size = 'normal' ORDER BY slot LIMIT 1",
       world.id,
     );
+    const weak = starterHere(world.id, region) ? STARTER_NORMAL[index % STARTER_NORMAL.length] : undefined;
     run(
       `INSERT INTO monsters (id, region_id, x, y, name, verb, hp, max_hp, dmg, gold_min, gold_max, loot_item_id, respawn_steps, kind_id)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 36, ?)`,
@@ -1284,16 +1290,53 @@ async function forceReserved(world: WorldRow, region: RegionRow, tiles: string[]
       spot[1],
       name,
       "扑",
-      kind?.hp ?? NORMAL_KINDS[0].hp,
-      kind?.hp ?? NORMAL_KINDS[0].hp,
-      kind?.dmg ?? NORMAL_KINDS[0].dmg,
-      kind?.gold_min ?? NORMAL_KINDS[0].goldMin,
-      kind?.gold_max ?? NORMAL_KINDS[0].goldMax,
+      weak?.hp ?? kind?.hp ?? NORMAL_KINDS[0].hp,
+      weak?.hp ?? kind?.hp ?? NORMAL_KINDS[0].hp,
+      weak?.dmg ?? kind?.dmg ?? NORMAL_KINDS[0].dmg,
+      weak?.goldMin ?? kind?.gold_min ?? NORMAL_KINDS[0].goldMin,
+      weak?.goldMax ?? kind?.gold_max ?? NORMAL_KINDS[0].goldMax,
       key.item_id,
       kind?.id ?? "",
     );
     run("UPDATE key_locks SET key_placed = 1 WHERE world_id = ? AND item_id = ? AND key_x = ? AND key_y = ?", world.id, key.item_id, region.x, region.y);
   });
+}
+
+async function ensureCollector(world: WorldRow, region: RegionRow, tiles: string[][]): Promise<void> {
+  if (region.biome !== "town") return;
+  const exists = get<{ id: string }>(
+    "SELECT npcs.id AS id FROM npcs JOIN regions ON regions.id = npcs.region_id WHERE regions.world_id = ? AND npcs.collector = 1 LIMIT 1",
+    world.id,
+  );
+  if (exists) return;
+  const names = await nameBatch(worldContext(world, [region.name]), [{ kind: "person", hint: t("hint.collector") }]);
+  const name = (names[0] || "").slice(0, 32);
+  if (!name) return;
+  const spots = sideSpots(tiles);
+  const used = new Set(
+    [
+      ...all<{ x: number; y: number }>("SELECT x, y FROM npcs WHERE region_id = ?", region.id),
+      ...all<{ x: number; y: number }>("SELECT x, y FROM props WHERE region_id = ?", region.id),
+      ...all<{ x: number; y: number }>("SELECT x, y FROM monsters WHERE region_id = ?", region.id),
+    ].map((cell) => `${cell.x},${cell.y}`),
+  );
+  const spot = spots.find((cell) => !used.has(`${cell[0]},${cell[1]}`)) ?? [Math.floor((tiles[0]?.length ?? 2) / 2), Math.floor(tiles.length / 2)];
+  const body = offlineBody(nid());
+  run(
+    `INSERT INTO npcs (id, region_id, x, y, name, role, voice, cares, never, public_line, shop, collector, stock, sex, age, look)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, '', 0, 1, '[]', ?, ?, '')`,
+    nid(),
+    region.id,
+    spot[0],
+    spot[1],
+    name,
+    t("npc.collector"),
+    t("npc.voice"),
+    t("npc.cares"),
+    t("npc.never"),
+    body.sex,
+    body.age,
+  );
 }
 
 async function ensureRest(world: WorldRow, region: RegionRow, tiles: string[][]): Promise<void> {
@@ -1723,7 +1766,67 @@ function rewardItem(worldId: string, exceptId: string): string | null {
   return row?.id ?? null;
 }
 
-function shopStock(worldId: string, region?: { x: number; y: number }): { stock: string; hold: number } {
+function starterHere(worldId: string, region: { x: number; y: number }): boolean {
+  const start = startSpot(worldId);
+  return Boolean(start && firstWorldOf(worldId) && start.x === region.x && start.y === region.y);
+}
+
+function softenStarter(mob: Mob, index: number): void {
+  const row = STARTER_NORMAL[index % STARTER_NORMAL.length] ?? STARTER_NORMAL[0];
+  if (!row) return;
+  mob.hp = row.hp;
+  mob.dmg = row.dmg;
+  mob.goldMin = row.goldMin;
+  mob.goldMax = row.goldMax;
+  mob.maxMp = 0;
+  mob.skillAName = "";
+  mob.skillAEffect = "";
+  mob.skillACost = 0;
+  mob.chargeName = "";
+}
+
+export function refreshTownRare(regionId: string): void {
+  const region = get<{ id: string; world_id: string; biome: string; x: number; y: number }>(
+    "SELECT id, world_id, biome, x, y FROM regions WHERE id = ?",
+    regionId,
+  );
+  if (!region || region.biome !== "town") return;
+  const shops = all<{ id: string; stock: string; stock_roll: number }>(
+    "SELECT id, stock, stock_roll FROM npcs WHERE region_id = ? AND shop = 1",
+    region.id,
+  );
+  const rare = get<{ id: string; name: string; kind: string; price: number }>(
+    "SELECT id, name, kind, price FROM items WHERE world_id = ? AND note = 'rare-shop' LIMIT 1",
+    region.world_id,
+  );
+  const scaled = worldScaled(region.world_id);
+  const gold = player()?.gold ?? (scaled ? 20 : 6);
+  for (const shop of shops) {
+    if ((shop.stock_roll || 0) === 0) {
+      run("UPDATE npcs SET stock_roll = 1 WHERE id = ?", shop.id);
+      continue;
+    }
+    const roll = (shop.stock_roll || 0) + 1;
+    let rows: Array<{ id: string; name: string; kind: string; price: number }> = [];
+    try {
+      rows = JSON.parse(shop.stock) as Array<{ id: string; name: string; kind: string; price: number }>;
+    } catch {
+      rows = [];
+    }
+    const plain = rows.filter((row) => row.id !== rare?.id);
+    if (rare && hashSeed(`${shop.id}:${roll}`) % 12 === 0) {
+      plain.push({
+        id: rare.id,
+        name: rare.name,
+        kind: rare.kind,
+        price: quotePrice(shelfFloor(rare.kind, rare.price, scaled), gold, scaled),
+      });
+    }
+    run("UPDATE npcs SET stock = ?, stock_roll = ? WHERE id = ?", JSON.stringify(plain), roll, shop.id);
+  }
+}
+
+function shopStock(worldId: string, region?: { id?: string; x: number; y: number; biome?: string }): { stock: string; hold: number } {
   const who = player();
   const scaled = worldScaled(worldId);
   const gold = who ? who.gold : scaled ? 20 : 6;
@@ -1736,15 +1839,25 @@ function shopStock(worldId: string, region?: { x: number; y: number }): { stock:
      ORDER BY CASE WHEN note = 'tutorial-buy' THEN 0 WHEN price > 0 THEN 1 ELSE 2 END,
        CASE kind WHEN 'weapon' THEN 0 WHEN 'armor' THEN 1 WHEN 'trinket' THEN 2 WHEN 'food' THEN 3 ELSE 4 END`,
     worldId,
-  )
-    .filter((item) => starter || item.note !== "tutorial-buy")
+  );
+  const rare = items.find((item) => item.note === "rare-shop");
+  const shelf = items
+    .filter((item) => (starter || item.note !== "tutorial-buy") && item.note !== "rare-shop")
     .slice(0, 6);
-  const priced = items.map((item) => ({
+  const priced = shelf.map((item) => ({
     id: item.id,
     name: item.name,
     kind: item.kind,
     price: quotePrice(shelfFloor(item.kind, item.price, scaled), gold, scaled),
   }));
+  if (region?.biome === "town" && region.id && rare && hashSeed(`${region.id}:0`) % 12 === 0) {
+    priced.push({
+      id: rare.id,
+      name: rare.name,
+      kind: rare.kind,
+      price: quotePrice(shelfFloor(rare.kind, rare.price, scaled), gold, scaled),
+    });
+  }
   return { stock: JSON.stringify(priced), hold: gold <= 0 ? 1 : 0 };
 }
 

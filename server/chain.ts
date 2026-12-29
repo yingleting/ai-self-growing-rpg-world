@@ -1,8 +1,9 @@
 import { all, get, run } from "./db.ts";
 import { hashSeed, parseGrid } from "./mapgen.ts";
-import { draftReward, draftSay, liveBrief, type QuestRow } from "./quest.ts";
+import { completeJsonSoft, llmReady } from "./llm.ts";
+import { draftSay, liveBrief, type QuestRow } from "./quest.ts";
 import { nameBatch, type NameContext } from "./tools/name.ts";
-import { addItem, journal, nid, player } from "./util.ts";
+import { addItem, hasItem, journal, nid, player, text } from "./util.ts";
 import { currentLang, t } from "./i18n.ts";
 import { edgeWord as edgeWordOf } from "./lang.ts";
 import { shown } from "./shown.ts";
@@ -160,7 +161,7 @@ export async function planChains(
   bindVisitReceivers();
 }
 
-export function offerChainQuests(worldId: string, region: { id: string; x: number; y: number }): void {
+export async function offerChainQuests(worldId: string, region: { id: string; x: number; y: number }): Promise<void> {
   bindReserved(worldId, region);
   bindVisitReceivers();
   const hold = get<{ main_hold: number; guide_quest: string }>(
@@ -182,15 +183,15 @@ export function offerChainQuests(worldId: string, region: { id: string; x: numbe
     if (chain.kind === "main" && hold?.main_hold) continue;
     if (chain.kind === "side" && (mainDone < 2 || teaching(worldId, mainDone))) continue;
     if (opening && chain.kind !== "main") continue;
-    offerNext(chain.id, worldId, region);
+    await offerNext(chain.id, worldId, region);
   }
   if (!opening && !teaching(worldId, mainDone)) {
-    for (const chain of incoming) offerNext(chain.id, worldId, region);
-    offerCasual(worldId, region);
+    for (const chain of incoming) await offerNext(chain.id, worldId, region);
+    await offerCasual(worldId, region);
   }
 }
 
-export function advanceChain(quest: QuestRow): void {
+export async function advanceChain(quest: QuestRow): Promise<void> {
   if (!quest.chain_id) return;
   const chain = get<{ id: string; world_id: string; kind: string; length: number; dest_world: string; done: number }>(
     "SELECT id, world_id, kind, length, dest_world, done FROM chains WHERE id = ?",
@@ -200,7 +201,7 @@ export function advanceChain(quest: QuestRow): void {
   if (quest.gives_key) giveFinalKey(chain.world_id);
   if ((quest.chain_step ?? 0) >= chain.length) {
     run("UPDATE chains SET done = 1 WHERE id = ?", chain.id);
-    if (chain.kind === "cross") releaseHold(chain.dest_world, quest.id);
+    if (chain.kind === "cross") await releaseHold(chain.dest_world, quest.id);
     return;
   }
   const who = player();
@@ -211,7 +212,7 @@ export function advanceChain(quest: QuestRow): void {
     who.rx,
     who.ry,
   );
-  if (region) offerNext(chain.id, who.world_id, region);
+  if (region) await offerNext(chain.id, who.world_id, region);
 }
 
 export function bindCrossWorld(fromWorld: string, edge: string, destWorld: string, created: boolean): QuestRow | undefined {
@@ -232,7 +233,7 @@ export function bindCrossWorld(fromWorld: string, edge: string, destWorld: strin
   return guide;
 }
 
-export function releaseHold(destWorld: string, questId: string): void {
+export async function releaseHold(destWorld: string, questId: string): Promise<void> {
   if (!destWorld) return;
   const hold = get<{ guide_quest: string; main_hold: number }>(
     "SELECT guide_quest, main_hold FROM worlds WHERE id = ?",
@@ -253,7 +254,7 @@ export function releaseHold(destWorld: string, questId: string): void {
     who.rx,
     who.ry,
   );
-  if (region) offerChainQuests(destWorld, region);
+  if (region) await offerChainQuests(destWorld, region);
 }
 
 export function reviveRegion(regionId: string): void {
@@ -322,7 +323,7 @@ function rimEdge(worldId: string, quest: QuestRow): Edge | "" {
   return "";
 }
 
-function offerNext(chainId: string, worldId: string, region: { id: string; x: number; y: number }): void {
+async function offerNext(chainId: string, worldId: string, region: { id: string; x: number; y: number }): Promise<void> {
   const open = get<{ id: string }>(
     "SELECT id FROM quests WHERE chain_id = ? AND status IN ('offered', 'active') LIMIT 1",
     chainId,
@@ -338,7 +339,7 @@ function offerNext(chainId: string, worldId: string, region: { id: string; x: nu
   if (!chain) return;
   const giver = resolveGiver(step, worldId, region, chain);
   if (!giver) return;
-  plantQuest(step, giver, chain, worldId);
+  await plantQuest(step, giver, chain, worldId);
 }
 
 export function bindVisitReceivers(): void {
@@ -458,37 +459,43 @@ function pickNpc(region: { x: number; y: number }): { id: string; name: string }
   return get<{ id: string; name: string }>("SELECT id, name FROM npcs WHERE region_id = ? ORDER BY shop ASC, rowid LIMIT 1", row.id);
 }
 
-function plantQuest(
+async function plantQuest(
   step: StepRow,
   giver: { id: string; name: string },
   chain: { kind: string; edge: string; dest_world: string; world_id: string },
   worldId: string,
-): void {
+): Promise<void> {
   const hero = player()?.name || get<{ hero_name: string }>("SELECT hero_name FROM worlds WHERE id = ?", chain.world_id)?.hero_name || "";
   const target = resolveTarget(step, chain, worldId);
   const gold = step.template === "boss" && chain.kind === "main" && step.note.includes("final") ? 0 : 8;
-  const reward = gold ? rewardFood(chain.world_id) : null;
+  const picked = gold ? pickQuestReward(chain.world_id) : { item: null, qty: 1 };
+  const person =
+    step.template === "visit" || step.template === "talk" || step.template === "deliver"
+      ? reservedName(step.reserved_npc)
+      : "";
+  const item = step.template === "deliver" ? step.target_name : "";
   const say = draftSay({
     template: step.template,
     giver: giver.name,
     place: target.name,
-    person: step.template === "visit" ? reservedName(step.reserved_npc) : step.target_name,
-    item: step.template === "deliver" ? step.target_name : "",
+    person,
+    item,
     player: hero,
-    reward: draftReward(gold, reward),
+    reward: "",
     edge: chain.edge,
   });
   const id = nid();
   run(
-    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray, chain_id, chain_step, chain_kind, world_id, edge, gives_key)
-     VALUES (?, ?, ?, ?, ?, 1, 0, 'offered', ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, reward_qty, phrase, say, brief, allow_betray, chain_id, chain_step, chain_kind, world_id, edge, gives_key)
+     VALUES (?, ?, ?, ?, ?, 1, 0, 'offered', ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)`,
     id,
     giver.id,
     step.template,
     target.ref,
     target.name,
     gold,
-    reward,
+    picked.item,
+    picked.qty,
     step.note.slice(0, 40),
     say,
     "",
@@ -508,13 +515,13 @@ function plantQuest(
   }
   if (step.note.includes("tutorial-buy")) {
     const buy = get<{ id: string; name: string }>("SELECT id, name FROM items WHERE world_id = ? AND note = 'tutorial-buy' LIMIT 1", chain.world_id);
-    const person = reservedName(step.reserved_npc) || step.target_name;
-    const hero = player()?.name ? shown("player", 1) : "";
-    const you = hero ? t("say.you", { name: hero }) : "";
-    const item = buy?.id ? shown("items", buy.id) : buy?.name || t("brief.item");
+    const receiver = reservedName(step.reserved_npc) || t("brief.receiver");
+    const named = player()?.name ? shown("player", 1) : "";
+    const you = named ? t("say.you", { name: named }) : "";
+    const goods = buy?.id ? shown("items", buy.id) : buy?.name || t("brief.item");
     run(
       "UPDATE quests SET say = ?, phrase = ? WHERE id = ?",
-      t("say.deliver", { you, item, person, pay: t("say.payPlain") }),
+      t("say.deliver", { you, item: goods, person: receiver }),
       "tutorial-kit",
       id,
     );
@@ -525,7 +532,9 @@ function plantQuest(
   const stored = get<QuestRow>("SELECT * FROM quests WHERE id = ?", id);
   if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
   run("UPDATE chain_steps SET offered = 1, giver_id = ? WHERE id = ?", giver.id, step.id);
-  const spoken = stored ? stored.say : say;
+  const draft = get<{ say: string }>("SELECT say FROM quests WHERE id = ?", id)?.say || say;
+  const spoken = await polishSay(giver.id, draft, [target.name, person, item]);
+  if (spoken !== draft) run("UPDATE quests SET say = ? WHERE id = ?", spoken, id);
   if (spoken) journal(spoken, player()?.steps ?? 0);
 }
 
@@ -596,7 +605,7 @@ export function bindDestSteps(destWorld: string, landing: { x: number; y: number
   }
 }
 
-export function settleCrossWalk(fromWorld: string, edge: string): void {
+export async function settleCrossWalk(fromWorld: string, edge: string): Promise<void> {
   const quests = all<QuestRow>(
     `SELECT * FROM quests WHERE chain_kind = 'cross' AND template = 'cross' AND edge = ? AND world_id = ? AND status = 'active'`,
     edge,
@@ -604,7 +613,7 @@ export function settleCrossWalk(fromWorld: string, edge: string): void {
   );
   for (const quest of quests) {
     run("UPDATE quests SET status = 'done', count_have = count_need WHERE id = ?", quest.id);
-    advanceChain({ ...quest, status: "done", count_have: quest.count_need });
+    await advanceChain({ ...quest, status: "done", count_have: quest.count_need });
   }
 }
 
@@ -661,7 +670,7 @@ function placeReserved(worldId: string, x: number, y: number, id: string, name: 
   }
 }
 
-function offerCasual(worldId: string, region: { x: number; y: number }): void {
+async function offerCasual(worldId: string, region: { x: number; y: number }): Promise<void> {
   const people = all<{ id: string; name: string }>(
     `SELECT npcs.id AS id, npcs.name AS name FROM npcs
      JOIN regions ON regions.id = npcs.region_id
@@ -730,30 +739,33 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
         ? thread.reserved_npc
         : regionIdAt(worldId, thread.at_x, thread.at_y);
     const gold = 8;
-    const reward = rewardFood(worldId);
+    const picked = pickQuestReward(worldId);
     const place = thread.template === "talk" || thread.template === "deliver" || thread.template === "visit"
       ? regionNameAt(worldId, thread.at_x, thread.at_y)
       : thread.target_name;
+    const person = note.personName || reservedName(thread.reserved_npc) || (thread.template === "deliver" ? "" : thread.target_name);
+    const item = thread.template === "deliver" ? thread.target_name : "";
     const say = draftSay({
       template: thread.template,
       giver: giver.name,
       place,
-      person: note.personName || thread.target_name,
-      item: thread.template === "deliver" ? thread.target_name : "",
+      person,
+      item,
       player: hero,
-      reward: draftReward(gold, reward),
+      reward: "",
     });
     const id = nid();
     run(
-      `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, phrase, say, brief, allow_betray)
-       VALUES (?, ?, ?, ?, ?, 1, 0, 'offered', ?, ?, ?, ?, ?, 0)`,
+      `INSERT INTO quests (id, giver_id, template, target_ref, target_name, count_need, count_have, status, reward_gold, reward_item, reward_qty, phrase, say, brief, allow_betray)
+       VALUES (?, ?, ?, ?, ?, 1, 0, 'offered', ?, ?, ?, ?, ?, ?, 0)`,
       id,
       giver.id,
       thread.template,
       targetRef,
       thread.template === "visit" ? place : thread.target_name,
       gold,
-      reward,
+      picked.item,
+      picked.qty,
       (note.line || thread.target_name).slice(0, 40),
       say,
       "",
@@ -765,7 +777,10 @@ function offerCasual(worldId: string, region: { x: number; y: number }): void {
     if (stored) run("UPDATE quests SET brief = ? WHERE id = ?", liveBrief(stored), id);
     run("UPDATE threads SET used = 1 WHERE id = ?", thread.id);
     offered += 1;
-    if (questSaySafe(id)) journal(questSaySafe(id), player()?.steps ?? 0);
+    const draft = questSaySafe(id);
+    const spoken = await polishSay(giver.id, draft, [place, person, item]);
+    if (spoken && spoken !== draft) run("UPDATE quests SET say = ? WHERE id = ?", spoken, id);
+    if (spoken) journal(spoken, player()?.steps ?? 0);
   }
 }
 
@@ -1171,8 +1186,83 @@ function spreadCells(cells: Cell[], start: Cell): Cell[] {
   return mixed.length ? mixed : [start];
 }
 
-function rewardFood(worldId: string): string | null {
-  return get<{ id: string }>("SELECT id FROM items WHERE world_id = ? AND kind = 'food' LIMIT 1", worldId)?.id ?? null;
+export function pickQuestReward(worldId: string): { item: string | null; qty: number } {
+  const kitDone = get<{ id: string }>(
+    "SELECT id FROM quests WHERE world_id = ? AND phrase LIKE '%tutorial-kit%' AND status = 'done' LIMIT 1",
+    worldId,
+  );
+  if (firstWorldOf(worldId) && !kitDone) return { item: nextFood(worldId), qty: 1 };
+  const roll = Math.floor(Math.random() * 24);
+  if (roll < 8) {
+    const token = tokenOf(worldId);
+    if (token) return { item: token, qty: 2 + (roll % 3) };
+  }
+  if (roll < 10) {
+    const key = spareKey(worldId);
+    if (key) return { item: key, qty: 1 };
+  }
+  if (roll < 13) {
+    const gear = ordinaryGear(worldId);
+    if (gear) return { item: gear, qty: 1 };
+  }
+  return { item: nextFood(worldId), qty: 1 };
+}
+
+function nextFood(worldId: string): string | null {
+  const foods = all<{ id: string }>("SELECT id FROM items WHERE world_id = ? AND kind = 'food' AND (note = '' OR note IS NULL) ORDER BY rowid", worldId);
+  if (!foods.length) return null;
+  const used = get<{ n: number }>(
+    "SELECT COUNT(*) AS n FROM quests WHERE reward_item IN (SELECT id FROM items WHERE world_id = ? AND kind = 'food')",
+    worldId,
+  )?.n ?? 0;
+  return foods[used % foods.length]?.id ?? null;
+}
+
+function tokenOf(worldId: string): string | null {
+  return get<{ id: string }>("SELECT id FROM items WHERE world_id = ? AND note = 'token' LIMIT 1", worldId)?.id ?? null;
+}
+
+function spareKey(worldId: string): string | null {
+  const finalId = get<{ final_key_id: string }>("SELECT final_key_id FROM worlds WHERE id = ?", worldId)?.final_key_id ?? "";
+  const keys = all<{ id: string }>(
+    `SELECT items.id AS id FROM items
+     JOIN key_locks ON key_locks.item_id = items.id AND key_locks.world_id = items.world_id
+     WHERE items.world_id = ? AND items.kind = 'key' AND items.id != ?`,
+    worldId,
+    finalId,
+  );
+  return keys.find((key) => !hasItem(key.id))?.id ?? null;
+}
+
+function ordinaryGear(worldId: string): string | null {
+  const rows = all<{ id: string }>(
+    "SELECT id FROM items WHERE world_id = ? AND kind IN ('weapon', 'armor', 'trinket') AND note = '' ORDER BY rowid",
+    worldId,
+  );
+  if (!rows.length) return null;
+  return rows[Math.floor(Math.random() * rows.length)]?.id ?? null;
+}
+
+async function polishSay(giverId: string, draft: string, must: string[]): Promise<string> {
+  if (!draft || !llmReady()) return draft;
+  const npc = get<{ name: string; role: string; voice: string; cares: string; never: string }>(
+    "SELECT name, role, voice, cares, never FROM npcs WHERE id = ?",
+    giverId,
+  );
+  if (!npc) return draft;
+  const needed = must.map((name) => name.trim()).filter((name) => name && name !== t("brief.host") && name !== t("brief.receiver"));
+  const data = await completeJsonSoft(
+    currentLang() === "en"
+      ? "Rewrite this request in the speaker's own voice. Keep it one short sentence. Keep every required name. Do not add a reward, do not invent names, and do not change what is asked. Write in English. Return only JSON: {\"say\":\"\"}."
+      : "把这句拜托改成这个人自己会说的话。一句，短。必须保留列出的名字。不要加报酬，不要新编人名地名，不要改要办的事。只返回 JSON：{\"say\":\"\"}。",
+    currentLang() === "en"
+      ? `Speaker: ${shown("npcs", giverId) || npc.name}, ${npc.role}. Voice: ${npc.voice}. Cares: ${npc.cares}. Never: ${npc.never}\nKeep these names: ${needed.join(", ") || "none"}\nDraft: ${draft}`
+      : `说话的人：${shown("npcs", giverId) || npc.name}，${npc.role}。口气：${npc.voice}。在意：${npc.cares}。绝不：${npc.never}\n必须保留：${needed.join("、") || "无"}\n底稿：${draft}`,
+  );
+  const line = data && typeof data === "object" ? text((data as { say?: unknown }).say, "") : "";
+  if (!line || /给你|获得|新任务|任务完成|give you|quest complete/i.test(line)) return draft;
+  if (needed.some((name) => !line.includes(name))) return draft;
+  return line.slice(0, 80);
 }
 
 function regionIdAt(worldId: string, x: number, y: number): string {
