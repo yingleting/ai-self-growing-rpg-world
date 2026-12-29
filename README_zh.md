@@ -6,7 +6,7 @@
 
 不接大语言模型也能玩完。接上之后，名字、见闻和对话会更贴你写的那句话。默认英语，标题页或设置里可以切到中文。
 
-[English README](README.md) · [这套做法](APPROACH.md) · [Windows 开箱包](https://github.com/1012782215/my-ai-game/releases)
+[English README](README.md) · [这套做法](APPROACH.md) · [Windows 开箱包](https://github.com/yinleting/my-ai-game/releases)
 
 ![标题页：写一段话，说明你要去的地方](docs/title.png)
 
@@ -16,7 +16,7 @@
 
 ## 马上试
 
-**Windows，不必先装 Node。** 从 [Releases](https://github.com/1012782215/my-ai-game/releases) 下载压缩包，解开，双击 `启动my-ai-game.bat`。浏览器会自己打开。同目录的 `怎么玩.txt` 是更短的一页。
+**Windows，不必先装 Node。** 从 [Releases](https://github.com/yinleting/my-ai-game/releases) 下载压缩包，解开，双击 `启动my-ai-game.bat`。浏览器会自己打开。同目录的 `怎么玩.txt` 是更短的一页。
 
 **从源码跑**（需要 Node 24）：
 
