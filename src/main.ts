@@ -1,6 +1,8 @@
 // 页面只负责画。格子、对话、战斗和存档都由服务器算好再送来。
 import { t, type Lang } from "./i18n.ts";
 
+const TITLE = "ai-self-growing-rpg-world";
+
 type Cell = { ch: string; kind: string; note: string };
 type Action = { id: string; label: string; hint: string };
 type Hint = { id: string; text: string };
@@ -195,7 +197,7 @@ function paintGeneration(progress: Progress): void {
   const pavingLine = paving ? (paving === tt("gen.otherLand") ? tt("gen.crossed") : tt("gen.paving", { name: paving })) : "";
   if (keepPlay && view?.screen === "play") {
     app.innerHTML = `<div id="column">
-      <h1>my-ai-game</h1>
+      <h1>${TITLE}</h1>
       <div id="status">${esc(view.world)} · ${esc(view.region)}</div>
       ${pavingLine ? `<p id="hint">${esc(pavingLine)}</p>` : ""}
       <div id="map">${pavingLine || tt("gen.pavingHere")}</div>
@@ -204,7 +206,7 @@ function paintGeneration(progress: Progress): void {
     stickLog();
     return;
   }
-  app.innerHTML = `<div id="column"><h1>my-ai-game</h1>${grid.length ? `<div id="atlas">${grid.join("<br>")}</div>` : ""}<div id="log">${lines.map((line) => `<div>${esc(line)}</div>`).join("")}<div>${esc(modelLine)}</div></div></div>`;
+  app.innerHTML = `<div id="column"><h1>${TITLE}</h1>${grid.length ? `<div id="atlas">${grid.join("<br>")}</div>` : ""}<div id="log">${lines.map((line) => `<div>${esc(line)}</div>`).join("")}<div>${esc(modelLine)}</div></div></div>`;
   stickLog();
 }
 
@@ -234,14 +236,14 @@ function render(): void {
   document.documentElement.lang = view.lang === "zh" ? "zh" : "en";
   if (view.screen === "error") {
     applyPalette(null);
-    app.innerHTML = `<div id="column"><h1>my-ai-game</h1><p>${esc(view.error || tt("error.save"))}</p></div>`;
+    app.innerHTML = `<div id="column"><h1>${TITLE}</h1><p>${esc(view.error || tt("error.save"))}</p></div>`;
     return;
   }
   if (view.screen === "title") {
     applyPalette(null);
     if (view.note) note = view.note;
     app.innerHTML = `<div id="column">
-      <h1>my-ai-game</h1>
+      <h1>${TITLE}</h1>
       <p>${esc(tt("title.lead"))}</p>
       <textarea id="pitch"></textarea>
       <div><button id="enter" type="button">${esc(tt("title.enter"))}</button></div>
@@ -275,7 +277,7 @@ function render(): void {
     ? `<div id="tip"><div>${esc(view.hint.text)}</div><button type="button" data-act="hint:${esc(view.hint.id)}">${esc(tt("hint.ok"))}</button></div>`
     : "";
   app.innerHTML = `<div id="column">
-    <h1>my-ai-game</h1>
+    <h1>${TITLE}</h1>
     <div id="status">${esc(tt("status.hp"))} ${meter(view.hp, view.maxHp)} ${view.hp}/${view.maxHp}${view.maxMp > 0 ? ` ${esc(tt("status.mp"))} ${meter(view.mp, view.maxMp)} ${view.mp}/${view.maxMp}` : ""} ${esc(tt("status.gold"))} ${view.gold} ${esc(tt("status.steps"))} ${view.steps}${saved}<br>${esc(view.world)} · ${esc(view.region)}${view.goal ? `<br>${esc(tt("status.goal"))}${esc(view.goal)}` : ""}${view.next ? `<br>${esc(tt("status.next"))}${esc(view.next)}` : ""}${view.combat ? `<br>${esc(view.combat.name)} ${esc(tt("status.hp"))} ${meter(view.combat.hp, view.combat.max)} ${view.combat.hp}/${view.combat.max}${view.combat.maxMp > 0 ? ` ${esc(tt("status.mp"))} ${meter(view.combat.mp, view.combat.maxMp)} ${view.combat.mp}/${view.combat.maxMp}` : ""}` : ""}</div>
     ${view.arrive ? `<p id="arrive">${esc(view.arrive)}</p>` : ""}
     ${note ? `<p id="hint">${esc(note)}</p>` : ""}

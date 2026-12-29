@@ -30,7 +30,11 @@ Get-ChildItem -Path $serverDest -Recurse -Filter "*.test.ts" | Remove-Item -Forc
 
 Copy-Item (Join-Path $src "config.example.json") (Join-Path $play "config.example.json") -Force
 Copy-Item (Join-Path $PSScriptRoot "start.mjs") (Join-Path $play "start.mjs") -Force
-Copy-Item (Join-Path $PSScriptRoot "启动my-ai-game.bat") (Join-Path $play "启动my-ai-game.bat") -Force
+$oldStarter = Join-Path $play "启动my-ai-game.bat"
+if (Test-Path $oldStarter) {
+  Remove-Item -LiteralPath $oldStarter -Force
+}
+Copy-Item (Join-Path $PSScriptRoot "启动ai-self-growing-rpg-world.bat") (Join-Path $play "启动ai-self-growing-rpg-world.bat") -Force
 Copy-Item (Join-Path $PSScriptRoot "怎么玩.txt") (Join-Path $play "怎么玩.txt") -Force
 
 $runtime = Join-Path $play "runtime"

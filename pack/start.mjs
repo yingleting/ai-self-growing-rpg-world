@@ -62,7 +62,7 @@ server.on("error", (error) => {
 
 server.listen(port, "127.0.0.1", () => {
   const url = `http://127.0.0.1:${port}/`;
-  console.log(`my-ai-game is open: ${url}`);
+  console.log(`ai-self-growing-rpg-world is open: ${url}`);
   console.log("Close this window to quit.");
   console.log("The save is written beside this folder as data\\game.sqlite.");
   openBrowser(url);

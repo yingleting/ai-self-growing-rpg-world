@@ -16,7 +16,7 @@
 
 ## 马上试
 
-**Windows，不必先装 Node。** 从 [Releases](https://github.com/yingleting/ai-self-growing-rpg-world/releases) 下载压缩包，解开，双击 `启动my-ai-game.bat`。浏览器会自己打开。同目录的 `怎么玩.txt` 是更短的一页。
+**Windows，不必先装 Node。** 从 [Releases](https://github.com/yingleting/ai-self-growing-rpg-world/releases) 下载压缩包，解开，双击 `启动ai-self-growing-rpg-world.bat`。浏览器会自己打开。同目录的 `怎么玩.txt` 是更短的一页。
 
 **从源码跑**（需要 Node 24）：
 

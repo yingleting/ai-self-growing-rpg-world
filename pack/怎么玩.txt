@@ -1,4 +1,4 @@
-Double-click 启动my-ai-game.bat to start.
+Double-click 启动ai-self-growing-rpg-world.bat to start.
 
 The browser should open by itself. The first launch creates a save at data\game.sqlite and an empty config.json in this folder. You do not need to install anything else.
 

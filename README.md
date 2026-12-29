@@ -16,7 +16,7 @@ The game is playable with no language model. With a model, names, sightings, and
 
 ## Try it
 
-**Windows, no Node install.** Download the zip from [Releases](https://github.com/yingleting/ai-self-growing-rpg-world/releases), unzip it, and double-click `启动my-ai-game.bat`. The browser opens by itself. `怎么玩.txt` in that folder is a shorter page.
+**Windows, no Node install.** Download the zip from [Releases](https://github.com/yingleting/ai-self-growing-rpg-world/releases), unzip it, and double-click `启动ai-self-growing-rpg-world.bat`. The browser opens by itself. `怎么玩.txt` in that folder is a shorter page.
 
 **From source** (Node 24):
 
